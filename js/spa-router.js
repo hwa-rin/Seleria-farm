@@ -4,13 +4,28 @@
 (function () {
   const SPA_VIEWS = ['home', 'notices', 'support', 'events', 'community', 'guide', 'staff-guide', 'admin'];
   let activeView = 'home';
+  const viewHistoryStack = [];
 
   document.addEventListener('DOMContentLoaded', () => {
     bindSpaNavigation();
     bindMainJsHooks();
     const initialHash = window.location.hash.replace('#', '');
     const startView = SPA_VIEWS.includes(initialHash) ? initialHash : 'home';
+    history.replaceState({ view: startView }, '', `#${startView}`);
     switchSpaView(startView, false);
+  });
+
+  window.addEventListener('popstate', (e) => {
+    const stateView = e.state?.view;
+    const hashView = window.location.hash.replace('#', '');
+    const targetView = SPA_VIEWS.includes(stateView)
+      ? stateView
+      : (SPA_VIEWS.includes(hashView) ? hashView : 'home');
+
+    if (viewHistoryStack.length > 0 && viewHistoryStack[viewHistoryStack.length - 1] === targetView) {
+      viewHistoryStack.pop();
+    }
+    switchSpaView(targetView, false);
   });
 
   window.addEventListener('hashchange', () => {
@@ -27,10 +42,28 @@
       e.preventDefault();
       const targetView = trigger.dataset.spaView;
       if (SPA_VIEWS.includes(targetView)) {
-        document.getElementById('mainNav')?.classList.remove('active');
+        if (typeof window.closeMobileNav === 'function') {
+          window.closeMobileNav();
+        } else {
+          document.body.classList.remove('mobile-nav-open');
+          document.getElementById('mainNav')?.classList.remove('active');
+        }
         switchSpaView(targetView, true);
       }
     });
+
+    const backBtn = document.getElementById('spaBackBtn');
+    if (backBtn) {
+      backBtn.addEventListener('click', () => {
+        if (viewHistoryStack.length > 0) {
+          const prevView = viewHistoryStack.pop();
+          history.replaceState({ view: prevView }, '', `#${prevView}`);
+          switchSpaView(prevView, false);
+        } else {
+          switchSpaView('home', true);
+        }
+      });
+    }
 
     const supportBtn = document.getElementById('supportBtn');
     if (supportBtn) {
@@ -52,8 +85,14 @@
     }
   }
 
-  window.switchSpaView = function (viewName, pushHash = true) {
+  window.switchSpaView = function (viewName, pushHistory = true) {
     if (!SPA_VIEWS.includes(viewName)) viewName = 'home';
+
+    if (pushHistory && activeView && activeView !== viewName) {
+      viewHistoryStack.push(activeView);
+      history.pushState({ view: viewName }, '', `#${viewName}`);
+    }
+
     activeView = viewName;
 
     SPA_VIEWS.forEach((v) => {
@@ -61,28 +100,18 @@
       if (el) el.hidden = v !== viewName;
     });
 
+    const backBar = document.getElementById('spaBackBar');
+    if (backBar) {
+      backBar.hidden = viewName === 'home';
+    }
+
     document.querySelectorAll('#mainNav a[data-spa-view]').forEach((a) => {
       a.classList.toggle('active', a.dataset.spaView === viewName);
     });
 
-    if (pushHash && window.location.hash !== `#${viewName}`) {
-      history.replaceState(null, '', `#${viewName}`);
-    }
-
     window.scrollTo({ top: 0, behavior: 'smooth' });
     syncActiveSpaView();
   };
-
-  async function syncActiveSpaView() {
-    if (activeView === 'home') await renderHomeNoticePreview();
-    else if (activeView === 'notices') await renderRichCafeBoard('notice', 'spaNoticeRoot');
-    else if (activeView === 'events') await renderRichCafeBoard('event', 'spaEventRoot');
-    else if (activeView === 'community') await renderRichCafeBoard('community', 'spaCommunityRoot');
-    else if (activeView === 'support') await renderSpaSupport('spaSupportRoot');
-    else if (activeView === 'staff-guide') await renderSpaStaffGuide();
-    else if (activeView === 'admin') await renderSpaAdmin();
-  }
-
   function getUserSafe() {
     return typeof currentUser !== 'undefined' ? currentUser : null;
   }
