@@ -336,7 +336,7 @@ function openContentDetailModal(contentKey) {
     <p class="content-detail-summary">${escapeHtml(detail.summary)}</p>
     <ul class="content-detail-list">${bulletsHtml}</ul>
     <div class="content-detail-actions">
-      <button type="button" onclick="closeContentDetailModal(); switchSpaView('support', true);" class="submit-button" style="width:100%;">관련 문의 작성하기</button>
+      <button type="button" onclick="closeContentDetailModal();" class="submit-button" style="width:100%;">닫기</button>
     </div>
   `;
 
