@@ -27,13 +27,6 @@ const INQUIRY_TYPE_LABELS = {
   CASH: "캐시"
 };
 
-const NOTICE_TYPES = ["GENERAL", "POLICY", "PATCH"];
-const NOTICE_TYPE_LABELS = {
-  GENERAL: "전체공지",
-  POLICY: "서버운영방침",
-  PATCH: "패치노트"
-};
-
 const MANAGER_ALLOWED_TYPES = new Set(["ETC", "RECOVERY", "EVENT", "NOTICE"]);
 const MANAGER_BLOCKED_TYPES = new Set(["BUG", "CASH"]);
 
@@ -69,11 +62,19 @@ function isMasterGM(user) {
 }
 
 function isGM(user) {
-  return isMasterGM(user) || user?.role === "GM";
+  return isMasterGM(user) || normalizeRole(user?.role) === "GM";
 }
 
 function isManager(user) {
-  return user?.role === "MANAGER";
+  return normalizeRole(user?.role) === "MANAGER";
+}
+
+function isGuideUser(user) {
+  return Boolean(user && normalizeRole(user.role) === "GUIDE");
+}
+
+function isStaffUser(user) {
+  return Boolean(user && (isManager(user) || isGM(user)));
 }
 
 function canManageRoles(user) {
@@ -95,19 +96,6 @@ function normalizeInquiryType(rawType) {
     버그: "BUG",
     CASH: "CASH",
     캐시: "CASH"
-  };
-  return map[val] || null;
-}
-
-function normalizeNoticeType(raw) {
-  const val = String(raw || "").trim().toUpperCase();
-  const map = {
-    GENERAL: "GENERAL",
-    전체공지: "GENERAL",
-    POLICY: "POLICY",
-    서버운영방침: "POLICY",
-    PATCH: "PATCH",
-    패치노트: "PATCH"
   };
   return map[val] || null;
 }
@@ -150,6 +138,22 @@ function requireSameOrigin(request) {
   return checkSameOrigin(request);
 }
 
+function safeParseJson(raw, fallback) {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function parseScheduledIso(rawScheduled) {
+  const val = String(rawScheduled || "").trim();
+  if (!val) return null;
+  const parsed = new Date(val);
+  return Number.isNaN(parsed.getTime()) ? "INVALID" : parsed.toISOString();
+}
+
 async function ensureVerificationTable(env) {
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS email_verifications (
@@ -157,21 +161,6 @@ async function ensureVerificationTable(env) {
       code TEXT NOT NULL,
       verified INTEGER DEFAULT 0,
       expires_at TEXT NOT NULL
-    )
-  `).run();
-}
-
-async function ensureNoticesTable(env) {
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS notices (
-      id TEXT PRIMARY KEY,
-      category TEXT NOT NULL,
-      title TEXT NOT NULL,
-      content TEXT NOT NULL,
-      author_id TEXT NOT NULL,
-      author_name TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
     )
   `).run();
 }
@@ -414,7 +403,7 @@ async function getAllGMIds(env) {
   const rows = await env.DB.prepare(`
     SELECT id, username
     FROM users
-    WHERE role = 'GM'
+    WHERE upper(role) = 'GM'
   `).all();
 
   const ids = new Set((rows.results || []).map((r) => r.id));
@@ -460,26 +449,20 @@ async function getCollaboratorRecord(env, inquiryId, userId) {
 async function canViewInquiry(env, user, inquiry) {
   if (!user || !inquiry) return false;
 
-  // 1. GM(최초 관리자 포함)은 담당자 설정 여부와 무관하게 모든 문의 및 대화 열람 가능
   if (isGM(user)) return true;
 
-  // 2. 문의 작성자 본인
   if (inquiry.author_id === user.id) {
     return true;
   }
 
-  // 3. MANAGER 권한 규칙
   if (isManager(user)) {
-    // 버그, 캐시는 아예 접근 불가
     if (MANAGER_BLOCKED_TYPES.has(inquiry.inquiry_type)) return false;
     if (!MANAGER_ALLOWED_TYPES.has(inquiry.inquiry_type)) return false;
 
-    // 아직 담당자가 없을 때(미배정)만 열람 가능 (담당하기를 누르기 전)
     if (!inquiry.primary_handler_id) {
       return true;
     }
 
-    // 담당자가 설정된 후에는 "본인이 담당자인 경우"만 열람 가능 (다른 MANAGER는 차단)
     if (inquiry.primary_handler_id === user.id) {
       return true;
     }
@@ -495,13 +478,9 @@ async function canSpeakInInquiry(env, user, inquiry) {
   if (!user || !inquiry) return false;
   if (inquiry.status === "ARCHIVED") return false;
 
-  // 1. 문의 작성자 본인
   if (inquiry.author_id === user.id) return true;
-
-  // 2. GM(최초 관리자 포함)은 모든 문의 대화 참여 가능
   if (isGM(user)) return true;
 
-  // 3. MANAGER는 담당자가 설정된 후 '본인이 담당자'일 때만 대화 가능 (담당하기 전에는 먼저 담당하기를 눌러야 함)
   if (isManager(user)) {
     if (MANAGER_BLOCKED_TYPES.has(inquiry.inquiry_type)) return false;
     if (inquiry.primary_handler_id === user.id) return true;
@@ -547,15 +526,6 @@ function formatInquiryForRole(user, inquiry, collab = null) {
   return base;
 }
 
-function safeParseJson(raw, fallback) {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-
 /* =========================
    BLOG / CAFE BOARD SYSTEM (NOTICE · EVENT · COMMUNITY + HASHTAGS + NOTIFICATIONS)
 ========================= */
@@ -588,6 +558,8 @@ function sanitizeRichHtml(rawHtml) {
   let html = String(rawHtml || "").trim();
   html = html.replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "");
   html = html.replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, "");
+  html = html.replace(/<object[\s\S]*?>[\s\S]*?<\/object>/gi, "");
+  html = html.replace(/<embed[\s\S]*?>/gi, "");
   html = html.replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]*)/gi, "");
   html = html.replace(/javascript:/gi, "");
   return html;
@@ -630,17 +602,17 @@ async function ensureAllBoardTables(env) {
   for (const tbl of ["notices", "events", "community_posts"]) {
     try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN scheduled_at TEXT`).run(); } catch {}
     try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN hashtags_json TEXT DEFAULT '[]'`).run(); } catch {}
-  }   
+  }
 }
 
 async function notifyAllUsersNewPost(env, boardType, postId, title, actorName) {
   if (boardType !== "notice" && boardType !== "event") return;
-  const usersRes = await env.DB.prepare(`SELECT id FROM users LIMIT 500`).all();
+  const usersRes = await env.DB.prepare(`SELECT id FROM users`).all();
   const ids = (usersRes.results || []).map((u) => u.id);
   const label = boardType === "notice" ? "공지사항" : "이벤트";
   await createNotificationsForUsers(env, ids, {
     category: boardType === "notice" ? "NEW_NOTICE" : "NEW_EVENT",
-    title: `📢 새 ${label} 등록`,
+    title: `새 ${label} 등록`,
     body: `[${label}] ${title}`,
     inquiryId: null,
     inquiryType: boardType.toUpperCase(),
@@ -787,7 +759,7 @@ async function createRichPost(request, env, boardType) {
     }, 201);
   } catch (error) {
     console.error("게시글 등록 오류:", error);
-    return errorResponse(`게시글 등록 오류: ${error.message}`, 500);
+    return errorResponse("게시글 등록 중 오류가 발생했습니다.", 500);
   }
 }
 
@@ -812,6 +784,10 @@ async function updateRichPost(request, env, boardType, postId) {
     const title = String(data.title || "").trim();
     const content = sanitizeRichHtml(data.content);
     const hashtags = normalizeHashtags(data.hashtags);
+
+    if (!title || title.length > 200) return errorResponse("제목을 1~200자 이내로 입력해 주세요.");
+    if (!content || content.length > 100000) return errorResponse("본문 내용을 입력해 주세요.");
+
     const nowIso = new Date().toISOString();
 
     await env.DB.prepare(`
@@ -830,7 +806,8 @@ async function updateRichPost(request, env, boardType, postId) {
     const updated = await env.DB.prepare(`SELECT * FROM ${cfg.table} WHERE id = ? LIMIT 1`).bind(postId).first();
     return json({ success: true, message: "게시글이 수정되었습니다.", post: formatRichPost(updated, boardType, nowIso) });
   } catch (error) {
-    return errorResponse(`게시글 수정 오류: ${error.message}`, 500);
+    console.error("게시글 수정 오류:", error);
+    return errorResponse("게시글 수정 중 오류가 발생했습니다.", 500);
   }
 }
 
@@ -849,10 +826,15 @@ async function deleteRichPost(request, env, boardType, postId) {
       return errorResponse("삭제 권한이 없습니다.", 403);
     }
 
-    await env.DB.batch([
+    const statements = [
       env.DB.prepare(`DELETE FROM ${cfg.commentTable} WHERE ${cfg.fkCol} = ?`).bind(postId),
       env.DB.prepare(`DELETE FROM ${cfg.table} WHERE id = ?`).bind(postId)
-    ]);
+    ];
+    if (boardType === "notice") {
+      statements.unshift(env.DB.prepare(`DELETE FROM notice_reads WHERE notice_id = ?`).bind(postId));
+    }
+
+    await env.DB.batch(statements);
 
     await writeAuditLog(env, request, user, {
       action: `${boardType.toUpperCase()}_DELETE`,
@@ -901,6 +883,9 @@ async function createRichComment(request, env, boardType, postId) {
 
     await ensureAllBoardTables(env);
     const cfg = BOARD_CONFIG[boardType];
+    const postExists = await env.DB.prepare(`SELECT id FROM ${cfg.table} WHERE id = ? LIMIT 1`).bind(postId).first();
+    if (!postExists) return errorResponse("게시글을 찾을 수 없습니다.", 404);
+
     const data = await request.json();
     const content = String(data.content || "").trim();
     if (!content || content.length > 2000) return errorResponse("댓글 내용을 1~2,000자 이내로 입력해 주세요.");
@@ -942,6 +927,7 @@ async function deleteRichComment(request, env, boardType, postId, commentId) {
     return errorResponse("댓글 삭제 중 오류가 발생했습니다.", 500);
   }
 }
+
 async function markNoticeRead(request, env, noticeId) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
@@ -962,24 +948,9 @@ async function markNoticeRead(request, env, noticeId) {
     `).bind(noticeId, user.id, user.username, user.nickname, user.role, new Date().toISOString()).run();
 
     return json({ success: true, message: "공지사항 읽음 확인이 완료되었습니다." });
-  } catch (error) {
+  } catch {
     return errorResponse("읽음 확인 처리 중 오류가 발생했습니다.", 500);
   }
-}
-   
-function isStaffUser(user) {
-  return Boolean(user && (isManager(user) || isGM(user)));
-}
-
-function isGuideUser(user) {
-  return Boolean(user && normalizeRole(user.role) === "GUIDE");
-}
-
-function parseScheduledIso(rawScheduled) {
-  const val = String(rawScheduled || "").trim();
-  if (!val) return null;
-  const parsed = new Date(val);
-  return Number.isNaN(parsed.getTime()) ? "INVALID" : parsed.toISOString();
 }
 
 /* =========================
@@ -1103,7 +1074,7 @@ async function createStaffGuide(request, env) {
     });
 
     return json({ success: true, message: "GUIDE 안내 지침이 등록되었습니다." }, 201);
-  } catch (error) {
+  } catch {
     return errorResponse("지침 등록 중 오류가 발생했습니다.", 500);
   }
 }
@@ -1121,7 +1092,9 @@ async function updateStaffGuide(request, env, guideId) {
     const data = await request.json();
     const title = String(data.title || "").trim();
     const content = String(data.content || "").trim();
-    if (!title || !content) return errorResponse("제목과 내용을 모두 입력해 주세요.");
+    if (!title || title.length > 200 || !content || content.length > 20000) {
+      return errorResponse("제목과 내용을 올바르게 입력해 주세요.");
+    }
 
     await env.DB.prepare(`
       UPDATE staff_guides SET title = ?, content = ?, updated_at = ? WHERE id = ?
@@ -1300,7 +1273,6 @@ export default {
 
     const memberDeleteMatch = path.match(/^\/api\/admin\/members\/([a-f0-9-]+)$/i);
     if (memberDeleteMatch) return method === "DELETE" ? deleteMemberByMasterGM(request, env, memberDeleteMatch[1]) : errorResponse("Method not allowed", 405);
-
 
     // 게시판 통합 라우팅 (공지사항 · 이벤트 · 유저소통 + 공지 읽음 체크)
     const boardRouteMatch = path.match(/^\/api\/(notices|events|community)(?:\/([a-f0-9-]+)(?:\/(comments|read)(?:\/([a-f0-9-]+))?)?)?$/i);
@@ -2136,6 +2108,7 @@ async function changeMemberRole(request, env) {
         }
       });
     }
+
     await env.DB.prepare(`
       UPDATE users
       SET role = ?, updated_at = ?
@@ -2187,8 +2160,14 @@ async function deleteMemberByMasterGM(request, env, targetUserId) {
       env.DB.prepare(`DELETE FROM notifications WHERE recipient_id = ?`).bind(targetId),
       env.DB.prepare(`DELETE FROM push_subscriptions WHERE user_id = ?`).bind(targetId),
       env.DB.prepare(`DELETE FROM stats_view_permissions WHERE user_id = ?`).bind(targetId),
+      env.DB.prepare(`DELETE FROM inquiry_collaborators WHERE user_id = ?`).bind(targetId),
       env.DB.prepare(`DELETE FROM users WHERE id = ?`).bind(targetId)
     ]);
+
+    try {
+      await env.DB.prepare(`DELETE FROM notice_reads WHERE user_id = ?`).bind(targetId).run();
+      await env.DB.prepare(`DELETE FROM staff_guide_reads WHERE user_id = ?`).bind(targetId).run();
+    } catch {}
 
     await writeAuditLog(env, request, actor, {
       action: "USER_MASTER_DELETE",
@@ -2198,7 +2177,7 @@ async function deleteMemberByMasterGM(request, env, targetUserId) {
     });
 
     return json({ success: true, message: `회원 [${target.nickname} (${target.username})] 계정이 영구 삭제되었습니다.` });
-  } catch (error) {
+  } catch {
     return errorResponse("회원 정보 삭제 중 오류가 발생했습니다.", 500);
   }
 }
@@ -2649,9 +2628,8 @@ async function claimInquiry(request, env, inquiryId) {
         return errorResponse("해당 문의 유형은 MANAGER가 담당할 수 없습니다.", 403);
       }
     }
-       
+
     if (inquiry.primary_handler_id && inquiry.primary_handler_id !== user.id) {
-      // 이미 다른 담당자가 지정된 경우 차단 (단, GM이 비상 개입하는 경우는 별도 처리 가능)
       if (!isGM(user)) {
         return errorResponse("이미 다른 담당자가 지정된 문의입니다.", 409);
       }
@@ -2686,7 +2664,7 @@ async function claimInquiry(request, env, inquiryId) {
         inquiryId
       )
       .run();
-     
+
     await writeAuditLog(env, request, user, {
       action: "INQUIRY_CLAIM",
       targetType: "INQUIRY",
@@ -3017,7 +2995,7 @@ async function listArchives(request, env) {
     return errorResponse("비공개 기록지를 불러오지 못했습니다.", 500);
   }
 }
-   
+
 async function deleteArchiveByMasterGM(request, env, archiveNumber) {
   try {
     if (!requireSameOrigin(request)) {
@@ -3042,7 +3020,6 @@ async function deleteArchiveByMasterGM(request, env, archiveNumber) {
       return errorResponse("삭제할 기록지를 찾을 수 없습니다.", 404);
     }
 
-    // R2 첨부 이미지 파일 함께 삭제
     if (env.INQUIRY_BUCKET) {
       try {
         const urls = new Set(safeParseJson(archive.attachments_json, []));
@@ -3347,7 +3324,7 @@ const ALLOWED_IMAGE_TYPES = new Map([
   ["image/webp", "webp"],
   ["image/gif", "gif"]
 ]);
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 async function uploadInquiryImage(request, env) {
   try {
@@ -3433,8 +3410,8 @@ async function getInquiryAttachment(request, env, rawKey) {
       return errorResponse("첨부 이미지를 찾을 수 없습니다.", 404);
     }
 
-    // 보안 열람 권한 검증: GM(또는 최초관리자), MANAGER, 또는 본인 업로드 파일만 허용
-    const uploaderId = object.customMetadata?.uploaderId;
+    const meta = object.customMetadata || {};
+    const uploaderId = meta.uploaderId || meta.uploaderid;
     const isStaff = isGM(user) || isManager(user);
     if (!isStaff && uploaderId && uploaderId !== user.id) {
       return errorResponse("해당 첨부파일을 열람할 권한이 없습니다.", 403);
