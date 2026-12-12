@@ -10,9 +10,18 @@
 
   <!-- 01. HEADER & NAVIGATION -->
   <header class="site-header">
-    <a href="#home" data-spa-view="home" class="logo">SELERIA FARM</a>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="menu-toggle" id="menuToggle" aria-label="메뉴 열기">☰</button>
+      <a href="#home" data-spa-view="home" class="logo">SELERIA FARM</a>
+    </div>
 
+    <div class="mobile-nav-backdrop" id="mobileNavBackdrop"></div>
     <nav class="main-nav" id="mainNav">
+      <div class="mobile-nav-header">
+        <span>MENU</span>
+        <button type="button" id="closeMobileNavBtn" aria-label="메뉴 닫기">×</button>
+      </div>
+      <a href="#home" data-spa-view="home">홈</a>
       <a href="#notices" data-spa-view="notices">공지사항</a>
       <a href="#events" data-spa-view="events">이벤트</a>
       <a href="#community" data-spa-view="community">유저소통</a>
@@ -44,12 +53,16 @@
       <button type="button" class="icon-button" id="themeToggle" aria-label="테마 전환">☼</button>
       <button type="button" class="header-button" id="openAuthBtn">LOGIN</button>
       <button type="button" class="header-button" id="openProfileBtn" hidden>MY PAGE</button>
-      <button type="button" class="menu-toggle" id="menuToggle" aria-label="메뉴 열기">☰</button>
     </div>
   </header>
 
   <!-- 02. MAIN SPA VIEWS -->
   <main>
+    <!-- 이전 화면 돌아가기 바 (홈 제외 화면에서 노출) -->
+    <div id="spaBackBar" class="spa-back-bar" hidden>
+      <button type="button" id="spaBackBtn" class="spa-back-btn">← 이전 화면으로</button>
+    </div>
+
     <!-- [VIEW 1] 홈 화면 -->
     <div id="view-home">
       <section class="hero-section">
@@ -153,7 +166,7 @@
       <div id="spaEventRoot" class="notice-board-shell"></div>
     </section>
     
-    <!-- [VIEW] 유저소통 (네이버 카페 스타일) -->
+    <!-- [VIEW 5] 유저소통 -->
     <section id="view-community" class="content-section" hidden>
       <div class="section-heading">
         <span>COMMUNITY</span>
@@ -163,7 +176,7 @@
       <div id="spaCommunityRoot" class="notice-board-shell"></div>
     </section>
 
-    <!-- [VIEW 5] 게임가이드 -->
+    <!-- [VIEW 6] 게임가이드 -->
     <section id="view-guide" class="content-section" hidden>
       <div class="section-heading">
         <span>GAME GUIDE</span>
@@ -187,6 +200,32 @@
           <p>수확물과 요리를 상점이나 유저 간 거래로 판매하여 농장을 확장하고 다양한 꾸미기 요소를 해금할 수 있습니다.</p>
         </div>
       </div>
+    </section>
+
+    <!-- [VIEW 7] GUIDE 안내 지침 (GUIDE · MANAGER · GM 전용) -->
+    <section id="view-staff-guide" class="content-section" hidden>
+      <div class="section-heading">
+        <span>STAFF GUIDE</span>
+        <h2>GUIDE 안내 지침</h2>
+        <p id="spaGuideSubtitle">운영 지침 및 안내 수칙을 확인하는 공간입니다.</p>
+      </div>
+      <div id="spaGuideBlocked" class="empty-state" hidden>
+        GUIDE, MANAGER, GM 등급만 열람할 수 있는 공간입니다.
+      </div>
+      <div id="spaGuideContent" hidden></div>
+    </section>
+
+    <!-- [VIEW 8] 서버운영진 관리실 (GM 전용) -->
+    <section id="view-admin" class="content-section" hidden>
+      <div class="section-heading">
+        <span>ADMINISTRATION</span>
+        <h2>서버운영진 관리실</h2>
+        <p id="spaAdminSubtitle">GM 전용 운영 현황 및 비공개 기록지 관리 공간입니다.</p>
+      </div>
+      <div id="spaAdminBlocked" class="empty-state" hidden>
+        GM 등급만 접근할 수 있는 공간입니다.
+      </div>
+      <div id="spaAdminContent" class="notice-board-shell" hidden></div>
     </section>
   </main>
 
@@ -301,10 +340,9 @@
 
       <div class="auth-tabs">
         <button type="button" class="active" data-tab="login">LOGIN</button>
-        <button type="button" data-tab="register">REGISTER</button>
+        <button type="button" class="tab-btn" data-tab="register">REGISTER</button>
       </div>
 
-      <!-- 로그인 폼 -->
       <form id="loginForm">
         <label for="loginUsername">Xbox 게이머태그 (아이디)</label>
         <input type="text" id="loginUsername" required autocomplete="username" />
@@ -316,7 +354,6 @@
         <button type="submit" class="submit-button" id="loginSubmitBtn">LOGIN</button>
       </form>
 
-      <!-- 회원가입 폼 -->
       <form id="registerForm" hidden>
         <label for="regEmail">이메일</label>
         <div style="display:flex;gap:8px;">
