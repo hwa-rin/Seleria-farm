@@ -213,10 +213,29 @@ function bindEvents() {
       closeNotificationDropdown();
     }
   });
+const mobileBackdrop = document.getElementById('mobileNavBackdrop');
+  const closeMobileNavBtn = document.getElementById('closeMobileNavBtn');
+
+  window.openMobileNav = function () {
+    document.body.classList.add('mobile-nav-open');
+    elements.mainNav?.classList.add('active');
+  };
+
+  window.closeMobileNav = function () {
+    document.body.classList.remove('mobile-nav-open');
+    elements.mainNav?.classList.remove('active');
+  };
 
   elements.menuToggle?.addEventListener('click', () => {
-    elements.mainNav.classList.toggle('active');
+    if (document.body.classList.contains('mobile-nav-open')) {
+      window.closeMobileNav();
+    } else {
+      window.openMobileNav();
+    }
   });
+   
+  closeMobileNavBtn?.addEventListener('click', window.closeMobileNav);
+  mobileBackdrop?.addEventListener('click', window.closeMobileNav);
 
   elements.supportBtn?.addEventListener('click', () => {
     if (typeof window.switchSpaView === 'function') {
