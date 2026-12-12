@@ -105,6 +105,12 @@
     return el;
   }
 
+  function stripHtmlToText(rawHtml) {
+    const div = document.createElement('div');
+    div.innerHTML = String(rawHtml || '');
+    return (div.textContent || div.innerText || '').trim();
+  }
+
   /* =========================
      01. HOME NOTICE PREVIEW
   ========================= */
@@ -128,7 +134,7 @@
         top.appendChild(makeEl('small', 'font-size:0.72rem;color:var(--text-muted);', formatDate(n.publishedAt)));
         card.appendChild(top);
         card.appendChild(makeEl('h3', 'margin:0.2rem 0;font-size:1rem;', n.title));
-        card.appendChild(makeEl('p', 'font-size:0.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', n.content));
+        card.appendChild(makeEl('p', 'font-size:0.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', stripHtmlToText(n.content)));
         container.appendChild(card);
       });
     } catch (err) {
@@ -275,15 +281,19 @@
           const editBtn = makeEl('button', '', '수정');
           editBtn.type = 'button';
           editBtn.className = 'notice-cat-btn';
-          editBtn.onclick = () => {
+          editBtn.onclick = async () => {
             staffGuideTab = 'write';
-            renderSpaStaffGuide().then(() => {
-              document.getElementById('sgFormTitle').textContent = 'GUIDE 안내 지침 수정';
-              document.getElementById('sgEditId').value = g.id;
-              document.getElementById('sgTitleInput').value = g.title;
-              document.getElementById('sgContentInput').value = g.content;
-              document.getElementById('sgSubmitBtn').textContent = '수정 완료';
-            });
+            await renderSpaStaffGuide();
+            const titleEl = document.getElementById('sgFormTitle');
+            const idEl = document.getElementById('sgEditId');
+            const tInp = document.getElementById('sgTitleInput');
+            const cInp = document.getElementById('sgContentInput');
+            const sBtn = document.getElementById('sgSubmitBtn');
+            if (titleEl) titleEl.textContent = 'GUIDE 안내 지침 수정';
+            if (idEl) idEl.value = g.id;
+            if (tInp) tInp.value = g.title;
+            if (cInp) cInp.value = g.content;
+            if (sBtn) sBtn.textContent = '수정 완료';
           };
 
           const delBtn = makeEl('button', 'border-color:var(--danger);color:var(--danger);', '삭제');
@@ -291,8 +301,12 @@
           delBtn.className = 'notice-cat-btn';
           delBtn.onclick = async () => {
             if (!confirm('이 안내 지침을 삭제하시겠습니까?')) return;
-            await apiRequest(`/staff-guides/${encodeURIComponent(g.id)}`, { method: 'DELETE' });
-            await renderSpaStaffGuide();
+            try {
+              await apiRequest(`/staff-guides/${encodeURIComponent(g.id)}`, { method: 'DELETE' });
+              await renderSpaStaffGuide();
+            } catch (err) {
+              alert(err.message);
+            }
           };
           actBtns.append(editBtn, delBtn);
           top.appendChild(actBtns);
@@ -307,9 +321,9 @@
         const readers = Array.isArray(g.readers) ? g.readers : [];
         const guideReaders = readers.filter((r) => r.role === 'GUIDE');
 
-        readActionRow.appendChild(makeEl('strong', 'font-size:0.8rem;color:var(--accent);', `✅ 지침 확인 완료 인원: 총 ${readers.length}명 (GUIDE ${guideReaders.length}명)`));
+        readActionRow.appendChild(makeEl('strong', 'font-size:0.8rem;color:var(--accent);', `지침 확인 완료 인원: 총 ${readers.length}명 (GUIDE ${guideReaders.length}명)`));
 
-        const readBtn = makeEl('button', 'padding:6px 16px;border-radius:999px;font-size:0.78rem;font-weight:700;', g.hasReadByMe ? '✔ 지침 읽음 확인됨' : '📖 지침을 모두 읽었습니다 (확인 버튼)');
+        const readBtn = makeEl('button', 'padding:6px 16px;border-radius:999px;font-size:0.78rem;font-weight:700;', g.hasReadByMe ? '지침 읽음 확인됨' : '지침을 모두 읽었습니다 (확인 버튼)');
         readBtn.type = 'button';
         readBtn.className = g.hasReadByMe ? 'notice-cat-btn active' : 'submit-button';
         readBtn.style.marginTop = '0';
@@ -349,7 +363,7 @@
   ========================= */
   let masterOnlyToggleMode = false;
 
-    async function renderSpaAdmin() {
+  async function renderSpaAdmin() {
     const user = getUserSafe();
     const master = isMasterSafe(user);
     const isGM = Boolean(user && ((user.role || '').toUpperCase() === 'GM' || master));
@@ -370,7 +384,6 @@
     contentEl.hidden = false;
     contentEl.innerHTML = '';
 
-    // 최초 관리자(HWARIN1824) 전용 토글 (이모지 제거)
     if (master) {
       const toggleBar = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;padding:12px 16px;margin-bottom:1.5rem;border-radius:12px;background:var(--surface-elevated);border:1px solid var(--accent);flex-wrap:wrap;gap:10px;');
       const labelWrap = makeEl('div', 'display:flex;flex-direction:column;');
@@ -392,7 +405,6 @@
       contentEl.appendChild(toggleBar);
     }
 
-    // 1. 월별 응대 실적 섹션
     if (isGM || user.canViewStats) {
       const statsSec = makeEl('div', 'margin-bottom:2.2rem;');
       const now = new Date();
@@ -498,7 +510,6 @@
       await fetchAndDrawStats();
     }
 
-    // 2. 비공개 문의 기록지 섹션
     if (isGM) {
       const archiveSec = makeEl('div', 'margin-bottom:2.2rem;');
       const toolbar = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;');
@@ -525,7 +536,7 @@
       archiveSec.append(toolbar, arcTabsRow, archListBox);
       contentEl.appendChild(archiveSec);
 
-      let allArchivesCache = new Array();
+      let allArchivesCache = [];
 
       const renderArchiveCards = () => {
         const filtered = allArchivesCache.filter((a) => selectedArcType === 'ALL' || a.inquiryType === selectedArcType);
@@ -550,8 +561,12 @@
             delBtn.onclick = async (e) => {
               e.stopPropagation();
               if (!confirm(`기록지 [${arc.archiveNumber}]를 영구 삭제하시겠습니까?`)) return;
-              await apiRequest(`/archives/${encodeURIComponent(arc.archiveNumber)}`, { method: 'DELETE' });
-              await fetchAndDrawArchives();
+              try {
+                await apiRequest(`/archives/${encodeURIComponent(arc.archiveNumber)}`, { method: 'DELETE' });
+                await fetchAndDrawArchives();
+              } catch (err) {
+                alert(err.message);
+              }
             };
             right.appendChild(delBtn);
           }
@@ -561,7 +576,7 @@
           const detailBox = makeEl('div', 'margin-top:10px;padding-top:10px;border-top:1px solid var(--card-border);');
           detailBox.hidden = true;
 
-          const msgs = Array.isArray(arc.messages) ? arc.messages : new Array();
+          const msgs = Array.isArray(arc.messages) ? arc.messages : [];
           if (msgs.length === 0) {
             detailBox.appendChild(makeEl('p', 'font-size:0.84rem;color:var(--text-sub);white-space:pre-wrap;', arc.content || ''));
           } else {
@@ -600,7 +615,7 @@
         archListBox.innerHTML = '<div class="empty-state">비공개 기록지를 불러오는 중...</div>';
         try {
           const res = await apiRequest('/archives', { method: 'GET' });
-          allArchivesCache = Array.isArray(res.archives) ? res.archives : new Array();
+          allArchivesCache = Array.isArray(res.archives) ? res.archives : [];
           drawArcTabs();
           renderArchiveCards();
         } catch (err) {
@@ -612,12 +627,11 @@
       await fetchAndDrawArchives();
     }
 
-    // 3. 최초 관리자(HWARIN1824) 전용 감사 로그 섹션
     if (master && masterOnlyToggleMode) {
       const auditSec = makeEl('div', '');
       const toolbar = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;');
       toolbar.className = 'notice-toolbar';
-      toolbar.appendChild(makeEl('strong', '', ' 관리자 감사 로그'));
+      toolbar.appendChild(makeEl('strong', '', '관리자 감사 로그'));
       const btnWrap = makeEl('div', 'display:flex;gap:8px;');
       const refBtn = makeEl('button', '', '새로고침');
       refBtn.type = 'button';
@@ -636,8 +650,12 @@
       refBtn.onclick = loadSpaAuditLogs;
       clearBtn.onclick = async () => {
         if (!confirm('모든 감사 로그를 일괄 영구 삭제하시겠습니까?')) return;
-        await apiRequest('/audit-logs', { method: 'DELETE' });
-        await loadSpaAuditLogs();
+        try {
+          await apiRequest('/audit-logs', { method: 'DELETE' });
+          await loadSpaAuditLogs();
+        } catch (err) {
+          alert(err.message);
+        }
       };
       await loadSpaAuditLogs();
     }
@@ -652,7 +670,7 @@
 
     try {
       const data = await apiRequest('/audit-logs', { method: 'GET' });
-      const logs = Array.isArray(data.logs) ? data.logs : new Array();
+      const logs = Array.isArray(data.logs) ? data.logs : [];
 
       const sections = [
         { k: 'ALL', l: '전체 이력' },
@@ -710,8 +728,12 @@
         delBtn.onclick = async (e) => {
           e.stopPropagation();
           if (!confirm('이 감사 로그를 영구 삭제하시겠습니까?')) return;
-          await apiRequest(`/audit-logs/${encodeURIComponent(log.id)}`, { method: 'DELETE' });
-          await loadSpaAuditLogs();
+          try {
+            await apiRequest(`/audit-logs/${encodeURIComponent(log.id)}`, { method: 'DELETE' });
+            await loadSpaAuditLogs();
+          } catch (err) {
+            alert(err.message);
+          }
         };
         right.appendChild(delBtn);
         top.appendChild(right);
@@ -737,9 +759,9 @@
      04. NAVER BLOG & CAFE STYLE BOARD (공지 · 이벤트 · 유저소통)
   ========================= */
   const richBoardState = {
-    notice: { posts: new Array(), selectedId: null, tab: 'list', searchTag: '', openSections: { GENERAL: true, POLICY: true, PATCH: true } },
-    event: { posts: new Array(), selectedId: null, tab: 'list', searchTag: '', openSections: { INGAME: true, WEB: true, SEASON: true } },
-    community: { posts: new Array(), selectedId: null, tab: 'list', searchTag: '', openSections: { FREE: true, IDEA: true, QUESTION: true } }
+    notice: { posts: [], selectedId: null, tab: 'list', searchTag: '', openSections: { GENERAL: true, POLICY: true, PATCH: true } },
+    event: { posts: [], selectedId: null, tab: 'list', searchTag: '', openSections: { INGAME: true, WEB: true, SEASON: true } },
+    community: { posts: [], selectedId: null, tab: 'list', searchTag: '', openSections: { FREE: true, IDEA: true, QUESTION: true } }
   };
 
   const RICH_BOARD_META = {
@@ -783,7 +805,6 @@
 
     root.innerHTML = '';
 
-    // 상단 모드 전환 바 + 해시태그 검색창
     const topBar = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:1.5rem;padding:12px 16px;border-radius:12px;background:var(--surface-elevated);border:1px solid var(--card-border);');
     const leftTabs = makeEl('div', 'display:flex;gap:8px;');
     const viewBtn = makeEl('button', '', '글목록');
@@ -801,7 +822,6 @@
     }
     topBar.appendChild(leftTabs);
 
-    // 해시태그 실시간 검색창 (최신순 정렬)
     const searchWrap = makeEl('form', 'display:flex;align-items:center;gap:6px;');
     const tagInput = makeEl('input', 'padding:7px 12px;border-radius:999px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);font-size:0.82rem;width:200px;');
     tagInput.type = 'text';
@@ -827,13 +847,11 @@
     topBar.appendChild(searchWrap);
     root.appendChild(topBar);
 
-    // [글쓰기 모드 - 네이버 블로그 스타일 리치 에디터 + 바로발송/예약발송 분리]
     if (state.tab === 'write' && canWrite) {
       renderRichBlogEditor(root, boardType, rootId, null);
       return;
     }
 
-    // [열람 모드 - 좌측 고정 아코디언 토글 섹션 + 우측 블로그 본문 뷰어]
     const layout = makeEl('div', 'display:grid;grid-template-columns:280px 1fr;gap:22px;align-items:start;');
     if (window.innerWidth < 820) layout.style.gridTemplateColumns = '1fr';
 
@@ -851,7 +869,7 @@
     try {
       const query = state.searchTag ? `${meta.endpoint}?tag=${encodeURIComponent(state.searchTag)}` : meta.endpoint;
       const data = await apiRequest(query, { method: 'GET' });
-      state.posts = Array.isArray(data.posts) ? data.posts : new Array();
+      state.posts = Array.isArray(data.posts) ? data.posts : [];
       drawCafeSidebarAccordion(boardType, rootId);
 
       const targetId = state.selectedId && state.posts.some((p) => p.id === state.selectedId)
@@ -892,7 +910,6 @@
     topFields.append(catSelect, titleInput);
     form.appendChild(topFields);
 
-    // 블로그 서식 툴바 (글씨크기 · 글씨색 · 굵게 · 기울임 · 밑줄 · 좌/가운데/우측 정렬 · 사진첨부)
     const toolbar = makeEl('div', 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 10px;border-radius:10px;background:var(--input-bg);border:1px solid var(--card-border);');
 
     const sizeSel = makeEl('select', 'padding:4px 8px;border-radius:6px;border:1px solid var(--card-border);background:var(--surface);color:var(--text-main);font-size:0.78rem;');
@@ -920,7 +937,7 @@
     const imgFileInput = makeEl('input', 'display:none;');
     imgFileInput.type = 'file';
     imgFileInput.accept = 'image/*';
-    const imgBtn = makeEl('button', 'padding:4px 10px;border-radius:6px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-size:0.78rem;font-weight:700;', '🖼️ 사진첨부');
+    const imgBtn = makeEl('button', 'padding:4px 10px;border-radius:6px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-size:0.78rem;font-weight:700;', '사진첨부');
     imgBtn.type = 'button';
     imgBtn.onclick = () => imgFileInput.click();
 
@@ -928,15 +945,19 @@
       const file = e.target.files ? e.target.files[0] : null;
       imgFileInput.value = '';
       if (!file) return;
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch('/api/upload/inquiry-image', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (res.ok && data.url) {
-        editorDiv.focus();
-        document.execCommand('insertHTML', false, `<div style="margin:12px 0;"><img src="${data.url}" style="max-width:100%;border-radius:10px;" /></div>`);
-      } else {
-        alert(data.error || '이미지 업로드 실패');
+      try {
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await fetch('/api/upload/inquiry-image', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (res.ok && data.url) {
+          editorDiv.focus();
+          document.execCommand('insertHTML', false, `<div style="margin:12px 0;"><img src="${escapeHtml(data.url)}" style="max-width:100%;border-radius:10px;" /></div>`);
+        } else {
+          alert(data.error || '이미지 업로드 실패');
+        }
+      } catch (err) {
+        alert(err.message || '이미지 업로드 중 오류가 발생했습니다.');
       }
     };
 
@@ -954,13 +975,11 @@
     );
     form.appendChild(toolbar);
 
-    // 본문 리치 에디터 영역
     const editorDiv = makeEl('div', 'min-height:260px;padding:16px;border-radius:10px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);font-size:0.95rem;line-height:1.8;outline:none;overflow-y:auto;');
     editorDiv.contentEditable = 'true';
     if (editPost) editorDiv.innerHTML = editPost.content;
     form.appendChild(editorDiv);
 
-    // 해시태그 입력칸
     const tagField = makeEl('input', 'padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);font-size:0.84rem;');
     tagField.type = 'text';
     tagField.placeholder = '해시태그 입력 (예: #패치노트 #농사팁 #이벤트 — 띄어쓰기나 쉼표로 구분)';
@@ -969,7 +988,6 @@
     }
     form.appendChild(tagField);
 
-    // 바로 발송 vs 예약 발송 분리 선택 (공지/이벤트 신규 작성 시)
     let sendMode = 'NOW';
     let schedInput = null;
     if (!editPost && meta.allowSchedule) {
@@ -1058,7 +1076,7 @@
     const state = richBoardState[boardType];
 
     sidebar.innerHTML = '';
-    sidebar.appendChild(makeEl('strong', 'font-size:0.84rem;color:var(--accent);padding:4px 6px;', state.searchTag ? `🔍 #${state.searchTag} 검색 결과` : '게시글 목차'));
+    sidebar.appendChild(makeEl('strong', 'font-size:0.84rem;color:var(--accent);padding:4px 6px;', state.searchTag ? `#${state.searchTag} 검색 결과` : '게시글 목차'));
 
     meta.categories.forEach((cat) => {
       const catPosts = state.posts.filter((p) => p.category === cat.k);
@@ -1105,16 +1123,16 @@
 
     const user = getUserSafe();
     const canManage = isStaffSafe(user) || (user && post.authorId === user.id);
-    box.innerHTML = '게시글을 불러오는 중...';
+    box.innerHTML = '<div class="empty-state">게시글을 불러오는 중...</div>';
 
     try {
       const cData = await apiRequest(`${meta.endpoint}/${encodeURIComponent(postId)}/comments`, { method: 'GET' });
-      const comments = Array.isArray(cData.comments) ? cData.comments : new Array();
+      const comments = Array.isArray(cData.comments) ? cData.comments : [];
       box.innerHTML = '';
 
       const header = makeEl('div', 'padding-bottom:16px;margin-bottom:20px;border-bottom:1px solid var(--card-border);');
       const topRow = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;');
-      topRow.appendChild(makeEl('span', 'font-size:0.8rem;font-weight:700;color:var(--accent);', `[${post.categoryLabel}] ${post.isScheduled ? '· ⏰ 예약발송 대기중' : ''}`));
+      topRow.appendChild(makeEl('span', 'font-size:0.8rem;font-weight:700;color:var(--accent);', `[${post.categoryLabel}] ${post.isScheduled ? '· 예약발송 대기중' : ''}`));
 
       if (canManage) {
         const btns = makeEl('div', 'display:flex;gap:8px;');
@@ -1123,6 +1141,7 @@
         editBtn.className = 'notice-cat-btn';
         editBtn.onclick = () => {
           const root = document.getElementById(rootId);
+          if (!root) return;
           root.innerHTML = '';
           renderRichBlogEditor(root, boardType, rootId, post);
         };
@@ -1131,9 +1150,13 @@
         delBtn.className = 'notice-cat-btn';
         delBtn.onclick = async () => {
           if (!confirm('이 게시글을 삭제하시겠습니까?')) return;
-          await apiRequest(`${meta.endpoint}/${encodeURIComponent(post.id)}`, { method: 'DELETE' });
-          state.selectedId = null;
-          await renderRichCafeBoard(boardType, rootId);
+          try {
+            await apiRequest(`${meta.endpoint}/${encodeURIComponent(post.id)}`, { method: 'DELETE' });
+            state.selectedId = null;
+            await renderRichCafeBoard(boardType, rootId);
+          } catch (err) {
+            alert(err.message);
+          }
         };
         btns.append(editBtn, delBtn);
         topRow.appendChild(btns);
@@ -1163,6 +1186,7 @@
         });
         box.appendChild(tagRow);
       }
+
       if (boardType === 'notice' && user) {
         const roleUpper = (user.role || '').toUpperCase();
         const isGMUser = roleUpper === 'GM' || isMasterSafe(user);
@@ -1209,8 +1233,9 @@
 
         box.appendChild(readBox);
       }
+
       const commentSec = makeEl('div', 'padding-top:1.2rem;border-top:1px solid var(--card-border);');
-      commentSec.appendChild(makeEl('h4', 'font-size:0.9rem;color:var(--accent);margin-bottom:12px;', `💬 댓글 (${comments.length})`));
+      commentSec.appendChild(makeEl('h4', 'font-size:0.9rem;color:var(--accent);margin-bottom:12px;', `댓글 (${comments.length})`));
 
       comments.forEach((c) => {
         const cCard = makeEl('div', 'padding:10px 14px;border-radius:10px;background:var(--surface-elevated);border:1px solid var(--card-border);margin-bottom:8px;');
@@ -1223,8 +1248,12 @@
           cDel.type = 'button';
           cDel.onclick = async () => {
             if (!confirm('댓글을 삭제하시겠습니까?')) return;
-            await apiRequest(`${meta.endpoint}/${encodeURIComponent(post.id)}/comments/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
-            await drawBlogArticleViewer(boardType, rootId, post.id);
+            try {
+              await apiRequest(`${meta.endpoint}/${encodeURIComponent(post.id)}/comments/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
+              await drawBlogArticleViewer(boardType, rootId, post.id);
+            } catch (err) {
+              alert(err.message);
+            }
           };
           cRight.appendChild(cDel);
         }
@@ -1246,11 +1275,15 @@
         cForm.onsubmit = async (e) => {
           e.preventDefault();
           if (!cInput.value.trim()) return;
-          await apiRequest(`${meta.endpoint}/${encodeURIComponent(post.id)}/comments`, {
-            method: 'POST',
-            body: JSON.stringify({ content: cInput.value.trim() })
-          });
-          await drawBlogArticleViewer(boardType, rootId, post.id);
+          try {
+            await apiRequest(`${meta.endpoint}/${encodeURIComponent(post.id)}/comments`, {
+              method: 'POST',
+              body: JSON.stringify({ content: cInput.value.trim() })
+            });
+            await drawBlogArticleViewer(boardType, rootId, post.id);
+          } catch (err) {
+            alert(err.message);
+          }
         };
         commentSec.appendChild(cForm);
       }
@@ -1264,9 +1297,9 @@
   /* =========================
      05. CUSTOMER SUPPORT (문의 등록 + 카톡 팝업 연동)
   ========================= */
-  let spaSupportInquiries = new Array();
+  let spaSupportInquiries = [];
   let spaSupportSelectedId = null;
-  let spaNewAttachUrls = new Array();
+  let spaNewAttachUrls = [];
 
   async function renderSpaSupport(rootId) {
     const root = document.getElementById(rootId);
@@ -1325,16 +1358,20 @@
     const uploadStatus = makeEl('span', 'font-size:0.76rem;color:var(--text-muted);', '');
 
     fileInput.onchange = async (e) => {
-      const files = e.target.files ? Array.from(e.target.files) : new Array();
+      const files = e.target.files ? Array.from(e.target.files) : [];
       fileInput.value = '';
       for (const file of files) {
         uploadStatus.textContent = `'${file.name}' 업로드 중...`;
-        const fd = new FormData();
-        fd.append('file', file);
-        const upRes = await fetch('/api/upload/inquiry-image', { method: 'POST', body: fd });
-        const upData = await upRes.json();
-        if (upRes.ok && upData.url) spaNewAttachUrls.push(upData.url);
-        else alert(upData.error || '이미지 업로드 실패');
+        try {
+          const fd = new FormData();
+          fd.append('file', file);
+          const upRes = await fetch('/api/upload/inquiry-image', { method: 'POST', body: fd });
+          const upData = await upRes.json();
+          if (upRes.ok && upData.url) spaNewAttachUrls.push(upData.url);
+          else alert(upData.error || '이미지 업로드 실패');
+        } catch (err) {
+          alert(err.message || '이미지 업로드 오류');
+        }
       }
       uploadStatus.textContent = spaNewAttachUrls.length > 0 ? `${spaNewAttachUrls.length}장 첨부됨` : '';
     };
@@ -1357,7 +1394,7 @@
             attachments: spaNewAttachUrls
           })
         });
-        spaNewAttachUrls = new Array();
+        spaNewAttachUrls = [];
         spaSupportSelectedId = res.inquiry?.id || null;
         if (typeof loadDrawerInquiries === 'function') loadDrawerInquiries();
         await renderSpaSupport(rootId);
@@ -1391,7 +1428,7 @@
     if (!listBox) return;
     try {
       const data = await apiRequest('/inquiries', { method: 'GET' });
-      spaSupportInquiries = Array.isArray(data.inquiries) ? data.inquiries : new Array();
+      spaSupportInquiries = Array.isArray(data.inquiries) ? data.inquiries : [];
       if (spaSupportInquiries.length === 0) {
         listBox.innerHTML = '<div class="empty-state">표시할 문의가 없습니다.</div>';
         return;
