@@ -21,7 +21,7 @@
       <a href="#staff-guide" data-spa-view="staff-guide" id="navGuideMenu" hidden>GUIDE</a>
       <a href="#admin" data-spa-view="admin" id="navAdminMenu" hidden>서버운영진</a>
     </nav>
-    
+
     <div class="header-actions">
       <!-- 알림 벨 (로그인 시 노출) -->
       <div class="notification-wrapper" id="notificationWrapper" hidden>
@@ -152,8 +152,8 @@
       </div>
       <div id="spaEventRoot" class="notice-board-shell"></div>
     </section>
-    
-    <!-- [VIEW] 유저소통 (네이버 카페 스타일) -->
+
+    <!-- [VIEW 5] 유저소통 -->
     <section id="view-community" class="content-section" hidden>
       <div class="section-heading">
         <span>COMMUNITY</span>
@@ -163,7 +163,7 @@
       <div id="spaCommunityRoot" class="notice-board-shell"></div>
     </section>
 
-    <!-- [VIEW 5] 게임가이드 -->
+    <!-- [VIEW 6] 게임가이드 -->
     <section id="view-guide" class="content-section" hidden>
       <div class="section-heading">
         <span>GAME GUIDE</span>
@@ -187,6 +187,28 @@
           <p>수확물과 요리를 상점이나 유저 간 거래로 판매하여 농장을 확장하고 다양한 꾸미기 요소를 해금할 수 있습니다.</p>
         </div>
       </div>
+    </section>
+
+    <!-- [VIEW 7] GUIDE 안내 지침 -->
+    <section id="view-staff-guide" class="content-section" hidden>
+      <div class="section-heading">
+        <span>STAFF GUIDE</span>
+        <h2>GUIDE 안내 지침</h2>
+        <p id="spaGuideSubtitle">운영진 및 GUIDE 안내 지침을 확인합니다.</p>
+      </div>
+      <div id="spaGuideBlocked" class="empty-state" hidden>GUIDE 이상 등급만 열람할 수 있습니다.</div>
+      <div id="spaGuideContent" hidden></div>
+    </section>
+
+    <!-- [VIEW 8] 서버운영진 관리실 -->
+    <section id="view-admin" class="content-section" hidden>
+      <div class="section-heading">
+        <span>ADMINISTRATION</span>
+        <h2>서버운영진 관리실</h2>
+        <p id="spaAdminSubtitle">응대 실적, 비공개 기록지 및 감사 로그를 관리합니다.</p>
+      </div>
+      <div id="spaAdminBlocked" class="empty-state" hidden>GM 이상 등급만 접근할 수 있습니다.</div>
+      <div id="spaAdminContent" hidden></div>
     </section>
   </main>
 
