@@ -1,5 +1,5 @@
 /* =========================================================
-   SELERIA FARM — MAIN CLIENT SCRIPT (MOBILE & ERROR SAFE)
+   SELERIA FARM — MAIN CLIENT SCRIPT (FULL REWRITE)
 ========================================================= */
 
 const API_BASE_URL = '/api';
@@ -346,15 +346,10 @@ function openContentDetailModal(contentKey) {
   elements.contentDetailBody.innerHTML = `
     <p class="content-detail-summary">${escapeHtml(detail.summary)}</p>
     <ul class="content-detail-list">${bulletsHtml}</ul>
-    <button type="button" id="detailInquiryCtaBtn" class="submit-button" style="width:100%;">관련 문의 작성하기</button>
+    <button type="button" id="detailCloseCtaBtn" class="submit-button" style="width:100%;">닫기</button>
   `;
 
-  document.getElementById('detailInquiryCtaBtn')?.addEventListener('click', () => {
-    closeContentDetailModal();
-    if (typeof window.switchSpaView === 'function') {
-      window.switchSpaView('support', true);
-    }
-  });
+  document.getElementById('detailCloseCtaBtn')?.addEventListener('click', closeContentDetailModal);
 
   elements.contentDetailModalOverlay.classList.add('active');
 }
