@@ -374,7 +374,7 @@
       }
       try {
         setFormMessage(emailVerifyMsg, "인증번호 발송 중...");
-        const data = await apiRequest("/api/send-verification-code", {
+        const data = await apiRequest("/api/send-code", {
           method: "POST",
           body: { email }
         });
@@ -396,7 +396,7 @@
         return;
       }
       try {
-        const data = await apiRequest("/api/verify-email-code", {
+        const data = await apiRequest("/api/verify-code", {
           method: "POST",
           body: { email, code }
         });
@@ -431,9 +431,9 @@
 
       try {
         setFormMessage(registerMsg, "가입 처리 중...");
-        const data = await apiRequest("/api/register", {
+        await apiRequest("/api/register", {
           method: "POST",
-          body: { email, username, nickname, password }
+          body: { email, username, nickname, password, passwordConfirm }
         });
         setFormMessage(registerMsg, "");
         registerForm.reset();
@@ -441,8 +441,8 @@
         setRegisterFieldsEnabled(false);
         if (verifyCodeBox) verifyCodeBox.style.display = "none";
         setFormMessage(emailVerifyMsg, "");
-        closeOverlay(authOverlay);
-        updateUIForUser(data.user);
+        alert("회원가입이 완료되었습니다. 로그인해 주세요.");
+        switchAuthTab("login");
       } catch (err) {
         setFormMessage(registerMsg, err.message, true);
       }
@@ -541,10 +541,10 @@
       if (!nickname) return alert("새 닉네임을 입력해 주세요.");
       try {
         const data = await apiRequest("/api/profile/nickname", {
-          method: "PATCH",
+          method: "POST",
           body: { nickname }
         });
-        updateUIForUser(data.user);
+        updateUIForUser(data.user || { ...currentUser, nickname });
         if (nickEditBox) nickEditBox.hidden = true;
         alert("닉네임이 변경되었습니다.");
       } catch (err) {
@@ -587,8 +587,8 @@
     container.innerHTML = `<div class="empty-state">회원 목록을 불러오는 중입니다...</div>`;
 
     try {
-      const data = await apiRequest("/api/admin/users");
-      const users = data.users || [];
+      const data = await apiRequest("/api/admin/members");
+      const users = data.members || data.users || [];
       if (users.length === 0) {
         container.innerHTML = `<div class="empty-state">등록된 회원이 없습니다.</div>`;
         return;
@@ -604,13 +604,13 @@
               <div style="font-size:0.75rem;opacity:0.7;">${escapeHtml(u.email || "-")}</div>
             </div>
             <div style="display:flex;gap:6px;align-items:center;">
-              <select data-role-select="${escapeHtml(u.id)}" style="padding:6px 8px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
+              <select data-role-select="${escapeHtml(u.id)}" style="padding:6px 8px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border);" ${u.isMasterGM ? "disabled" : ""}>
                 <option value="USER" ${u.role === "USER" ? "selected" : ""}>USER</option>
                 <option value="GUIDE" ${u.role === "GUIDE" ? "selected" : ""}>GUIDE</option>
                 <option value="MANAGER" ${u.role === "MANAGER" ? "selected" : ""}>MANAGER</option>
                 <option value="GM" ${u.role === "GM" ? "selected" : ""}>GM</option>
               </select>
-              <button type="button" class="header-button" data-save-role="${escapeHtml(u.id)}">적용</button>
+              <button type="button" class="header-button" data-save-role="${escapeHtml(u.id)}" ${u.isMasterGM ? "disabled" : ""}>적용</button>
             </div>
           </div>
         `
@@ -623,9 +623,9 @@
           const selectEl = container.querySelector(`[data-role-select="${uid}"]`);
           const role = selectEl?.value;
           try {
-            await apiRequest(`/api/admin/users/${encodeURIComponent(uid)}/role`, {
-              method: "PATCH",
-              body: { role }
+            await apiRequest("/api/admin/members/role", {
+              method: "POST",
+              body: { userId: uid, role }
             });
             setFormMessage(msgEl, "권한이 변경되었습니다.");
           } catch (err) {
@@ -666,8 +666,9 @@
       listEl.innerHTML = items
         .map(
           (n) => `
-          <div class="notification-item ${n.isRead ? "" : "unread"}" data-notif-id="${escapeHtml(n.id)}" data-notif-view="${escapeHtml(n.targetView || "")}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;">
-            <div style="font-size:0.84rem;font-weight:${n.isRead ? "400" : "700"};">${escapeHtml(n.title || n.message)}</div>
+          <div class="notification-item ${n.isRead ? "" : "unread"}" data-notif-id="${escapeHtml(n.id)}" data-notif-view="${escapeHtml(n.targetView || (n.inquiryId ? "support" : ""))}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;">
+            <div style="font-size:0.84rem;font-weight:${n.isRead ? "400" : "700"};">${escapeHtml(n.title || n.body || n.message || "")}</div>
+            ${n.body && n.title ? `<div style="font-size:0.76rem;opacity:0.8;margin-top:2px;">${escapeHtml(n.body)}</div>` : ""}
             <div style="font-size:0.72rem;opacity:0.7;margin-top:2px;">${escapeHtml(formatDate(n.createdAt))}</div>
           </div>
         `
@@ -679,7 +680,10 @@
           const id = el.getAttribute("data-notif-id");
           const view = el.getAttribute("data-notif-view");
           try {
-            await apiRequest(`/api/notifications/${encodeURIComponent(id)}/read`, { method: "POST" });
+            await apiRequest("/api/notifications/read", {
+              method: "POST",
+              body: { id }
+            });
             await loadNotifications();
           } catch {
             // 무시
@@ -725,7 +729,10 @@
 
     markAllBtn?.addEventListener("click", async () => {
       try {
-        await apiRequest("/api/notifications/read-all", { method: "POST" });
+        await apiRequest("/api/notifications/read", {
+          method: "POST",
+          body: { all: true }
+        });
         await loadNotifications();
       } catch (err) {
         alert(err.message);
@@ -821,6 +828,14 @@
       if (e.target === overlay) closeOverlay(overlay);
     });
   }
+
+  window.seleriaAuth = {
+    getUser: () => currentUser,
+    refresh: checkSession,
+    isGM: () => isGM(currentUser),
+    isStaff: () => isStaff(currentUser),
+    canAccessGuide: () => canAccessGuide(currentUser)
+  };
 
   /* =========================
      08. BOOT
