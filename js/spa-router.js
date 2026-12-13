@@ -4,6 +4,7 @@
 (function () {
   const SPA_VIEWS = ['home', 'notices', 'support', 'events', 'community', 'guide', 'staff-guide', 'admin'];
   let activeView = 'home';
+  let hasCheckedInitialNoticeAlert = false;
 
   document.addEventListener('DOMContentLoaded', () => {
     bindSpaNavigation();
@@ -119,7 +120,14 @@
     if (!container) return;
     try {
       const data = await apiRequest('/notices', { method: 'GET' });
-      const list = (Array.isArray(data.posts) ? data.posts : []).slice(0, 3);
+      const allPosts = Array.isArray(data.posts) ? data.posts : [];
+
+      if (!hasCheckedInitialNoticeAlert && allPosts.length > 0 && typeof window.checkNoticeBannerAlerts === 'function') {
+        hasCheckedInitialNoticeAlert = true;
+        window.checkNoticeBannerAlerts(allPosts);
+      }
+
+      const list = allPosts.slice(0, 3);
       if (list.length === 0) {
         container.innerHTML = '<div class="empty-state">등록된 공지사항이 없습니다.</div>';
         return;
@@ -389,8 +397,18 @@
       const labelWrap = makeEl('div', 'display:flex;flex-direction:column;');
       labelWrap.append(
         makeEl('strong', 'font-size:0.86rem;color:var(--accent);', masterOnlyToggleMode ? '최초 관리자(HWARIN1824) 전용 열람 모드 ON' : '일반 GM 공용 보기 모드'),
-        makeEl('small', 'font-size:0.74rem;color:var(--text-muted);', masterOnlyToggleMode ? '감사 로그 · 1년 누적 실적표 · 퇴사/변경자 내역 · 영구삭제 권한이 활성화되었습니다.' : '전용 토글을 켜면 감사 로그, 1년 누적 실적표, 전직 운영진 기록이 표시됩니다.')
+        makeEl('small', 'font-size:0.74rem;color:var(--text-muted);', masterOnlyToggleMode ? '감사 로그 · 1년 누적 실적표 · 퇴사/변경자 내역 · 캐시 선택 삭제 · 영구삭제 권한이 활성화되었습니다.' : '전용 토글을 켜면 감사 로그, 1년 누적 실적표, 전직 운영진 기록이 표시됩니다.')
       );
+
+      const actionGroup = makeEl('div', 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;');
+
+      const cacheBtn = makeEl('button', 'padding:7px 14px;border-radius:999px;font-size:0.78rem;font-weight:700;border:1px solid var(--danger);background:transparent;color:var(--danger);', '캐시 선택 삭제');
+      cacheBtn.type = 'button';
+      cacheBtn.onclick = () => {
+        if (typeof window.openMasterGmCacheClearModal === 'function') {
+          window.openMasterGmCacheClearModal();
+        }
+      };
 
       const toggleBtn = makeEl('button', 'padding:7px 16px;border-radius:999px;font-size:0.78rem;font-weight:700;', masterOnlyToggleMode ? '전용 모드 끄기' : 'HWARIN1824 전용 모드 켜기');
       toggleBtn.type = 'button';
@@ -401,7 +419,8 @@
         renderSpaAdmin();
       };
 
-      toggleBar.append(labelWrap, toggleBtn);
+      actionGroup.append(cacheBtn, toggleBtn);
+      toggleBar.append(labelWrap, actionGroup);
       contentEl.appendChild(toggleBar);
     }
 
