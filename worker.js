@@ -3374,19 +3374,73 @@ function generateSessionToken() {
 
 async function hashPassword(password, salt = null) {
   const enc = new TextEncoder();
-  const usedSalt = salt || Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-  const keyMaterial = await crypto.subtle.importKey("raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(usedSalt), iterations: 100000, hash: "SHA-256" }, keyMaterial, 256);
+  const usedSalt =
+    salt ||
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(password),
+    { name: "PBKDF2" },
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: enc.encode(usedSalt), iterations: 100000, hash: "SHA-256" },
+    keyMaterial,
+    256
+  );
   const hashHex = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, "0")).join("");
   return `${usedSalt}:${hashHex}`;
 }
 
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 async function verifyPassword(password, storedHash) {
-  if (!storedHash || !storedHash.includes(":")) return false;
-  const [salt, originalHash] = storedHash.split(":");
-  const computed = await hashPassword(password, salt);
-  const [, computedHash] = computed.split(":");
-  return computedHash === originalHash;
+  if (!storedHash) return false;
+  const enc = new TextEncoder();
+
+  // 기존 형식 지원: pbkdf2_sha256$<iterations>$<salt>$<hash>
+  if (storedHash.startsWith("pbkdf2_")) {
+    const parts = storedHash.split("$");
+    if (parts.length !== 4) return false;
+    const [, iterStr, salt, expectedHash] = parts;
+    const iterations = Number(iterStr);
+    if (!salt || !expectedHash || !Number.isFinite(iterations) || iterations <= 0) return false;
+
+    const keyMaterial = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(password),
+      { name: "PBKDF2" },
+      false,
+      ["deriveBits"]
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", salt: enc.encode(salt), iterations, hash: "SHA-256" },
+      keyMaterial,
+      256
+    );
+    const bytes = new Uint8Array(bits);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const b64 = btoa(String.fromCharCode(...bytes));
+    return timingSafeEqualStr(hex, expectedHash) || timingSafeEqualStr(b64, expectedHash);
+  }
+
+  // 콜론 형식 지원: <salt>:<hash>
+  if (storedHash.includes(":")) {
+    const [salt, originalHash] = storedHash.split(":");
+    const computed = await hashPassword(password, salt);
+    const [, computedHash] = computed.split(":");
+    return timingSafeEqualStr(computedHash, originalHash);
+  }
+
+  return false;
 }
 
 async function getCurrentUser(request, env) {
