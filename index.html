@@ -2,173 +2,17 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SELERIA FARM | 셀레리아팜 공식 홈페이지</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>" />
   <link rel="stylesheet" href="/css/style.css" />
-  <style>
-    /* 블로그형 섹션 목록 & 확대 상세 모달 보조 스타일 */
-    .board-toolbar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 20px;
-    }
-    .board-section-tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-    .board-section-tab {
-      padding: 8px 14px;
-      border-radius: 999px;
-      border: 1px solid var(--border-color, rgba(255,255,255,0.16));
-      background: transparent;
-      color: inherit;
-      font-size: 0.85rem;
-      cursor: pointer;
-    }
-    .board-section-tab.active {
-      background: var(--accent, #c9a86a);
-      color: #111;
-      border-color: transparent;
-      font-weight: 600;
-    }
-    .board-search-group {
-      display: flex;
-      gap: 8px;
-      align-items: center;
-    }
-    .board-search-group input {
-      padding: 8px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border-color, rgba(255,255,255,0.16));
-      background: rgba(0,0,0,0.2);
-      color: inherit;
-      font-size: 0.85rem;
-    }
-    .blog-sections-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 32px;
-    }
-    .blog-section-block {
-      border: 1px solid var(--border-color, rgba(255,255,255,0.12));
-      border-radius: 14px;
-      padding: 20px;
-      background: rgba(255,255,255,0.02);
-    }
-    .blog-section-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 16px;
-      padding-bottom: 10px;
-      border-bottom: 1px solid var(--border-color, rgba(255,255,255,0.1));
-    }
-    .blog-post-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
-      gap: 16px;
-    }
-    .blog-post-card {
-      border: 1px solid var(--border-color, rgba(255,255,255,0.14));
-      border-radius: 12px;
-      padding: 16px;
-      cursor: pointer;
-      transition: transform 0.15s ease, border-color 0.15s ease;
-      background: rgba(255,255,255,0.03);
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 10px;
-    }
-    .blog-post-card:hover {
-      transform: translateY(-2px);
-      border-color: var(--accent, #c9a86a);
-    }
-    .blog-post-excerpt {
-      font-size: 0.86rem;
-      opacity: 0.82;
-      line-height: 1.5;
-      display: -webkit-box;
-      -webkit-line-clamp: 3;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
-    }
-    .blog-post-meta {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 0.76rem;
-      opacity: 0.72;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .blog-tag-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-    .blog-tag-chip {
-      font-size: 0.74rem;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: rgba(201,168,106,0.14);
-      color: var(--accent, #c9a86a);
-    }
-    .read-badge-pill {
-      font-size: 0.72rem;
-      padding: 2px 8px;
-      border-radius: 999px;
-      border: 1px solid rgba(201,168,106,0.45);
-      color: var(--accent, #c9a86a);
-    }
-    .expanded-post-modal {
-      max-width: 780px;
-      width: 92vw;
-      max-height: 88vh;
-      overflow-y: auto;
-    }
-    .expanded-post-content {
-      margin: 16px 0;
-      padding: 16px;
-      border-radius: 10px;
-      background: rgba(0,0,0,0.22);
-      line-height: 1.7;
-      word-break: break-word;
-    }
-    .gm-readers-panel {
-      margin-top: 14px;
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid rgba(201,168,106,0.35);
-      background: rgba(201,168,106,0.08);
-      font-size: 0.82rem;
-    }
-    .comment-box-wrap {
-      margin-top: 18px;
-      padding-top: 14px;
-      border-top: 1px solid var(--border-color, rgba(255,255,255,0.12));
-    }
-    .comment-item {
-      padding: 10px 12px;
-      border-radius: 8px;
-      background: rgba(255,255,255,0.03);
-      margin-bottom: 8px;
-      font-size: 0.84rem;
-    }
-  </style>
 </head>
 <body data-theme="dark">
 
   <!-- 01. HEADER & NAVIGATION -->
-  <header class="site-header" id="siteHeader">
+  <header class="site-header">
     <a href="#home" data-spa-view="home" class="logo">SELERIA FARM</a>
 
-    <nav class="main-nav" id="mainNav" aria-label="주요 메뉴">
+    <nav class="main-nav" id="mainNav">
       <a href="#notices" data-spa-view="notices">공지사항</a>
       <a href="#events" data-spa-view="events">이벤트</a>
       <a href="#community" data-spa-view="community">유저소통</a>
@@ -177,8 +21,9 @@
       <a href="#staff-guide" data-spa-view="staff-guide" id="navGuideMenu" hidden>GUIDE</a>
       <a href="#admin" data-spa-view="admin" id="navAdminMenu" hidden>서버운영진</a>
     </nav>
-
+    
     <div class="header-actions">
+      <!-- 알림 벨 (로그인 시 노출) -->
       <div class="notification-wrapper" id="notificationWrapper" hidden>
         <button type="button" class="icon-button" id="notificationBellBtn" aria-label="알림" aria-expanded="false">🔔</button>
         <span class="notification-badge" id="notificationBadge" hidden>0</span>
@@ -188,6 +33,7 @@
             <div style="display:flex;gap:8px;">
               <button type="button" id="enablePushBtn" style="border:0;background:transparent;color:var(--accent);font-size:0.72rem;">푸시 설정</button>
               <button type="button" id="markAllReadBtn" style="border:0;background:transparent;color:var(--accent);font-size:0.72rem;">모두 읽음</button>
+              <button type="button" id="deleteAllNotificationsBtn" style="border:0;background:transparent;color:var(--danger);font-size:0.72rem;">일괄삭제</button>
             </div>
           </div>
           <div id="notificationList">
@@ -199,7 +45,7 @@
       <button type="button" class="icon-button" id="themeToggle" aria-label="테마 전환">☼</button>
       <button type="button" class="header-button" id="openAuthBtn">LOGIN</button>
       <button type="button" class="header-button" id="openProfileBtn" hidden>MY PAGE</button>
-      <button type="button" class="menu-toggle" id="menuToggle" aria-label="메뉴 열기" aria-expanded="false">☰</button>
+      <button type="button" class="menu-toggle" id="menuToggle" aria-label="메뉴 열기">☰</button>
     </div>
   </header>
 
@@ -224,6 +70,7 @@
         </div>
       </section>
 
+      <!-- 최신 공지사항 미리보기 -->
       <section class="content-section">
         <div class="section-heading">
           <span>ANNOUNCEMENTS</span>
@@ -235,6 +82,7 @@
         </div>
       </section>
 
+      <!-- 주요 콘텐츠 소개 -->
       <section class="content-section">
         <div class="section-heading">
           <span>CONTENTS</span>
@@ -276,14 +124,14 @@
       </section>
     </div>
 
-    <!-- [VIEW 2] 공지사항 (전체공지 / 서버운영방침 / 패치노트 섹션별 블로그형 목록) -->
+    <!-- [VIEW 2] 공지사항 -->
     <section id="view-notices" class="content-section" hidden>
       <div class="section-heading">
         <span>ANNOUNCEMENTS</span>
         <h2>공지사항</h2>
-        <p>전체공지, 서버운영방침, 패치노트 섹션별 글을 확인하고 클릭해 확대해서 보세요.</p>
+        <p>전체공지, 서버운영방침, 패치노트를 확인할 수 있습니다.</p>
       </div>
-      <div id="spaNoticeRoot" class="notice-board-shell" data-board-type="notice"></div>
+      <div id="spaNoticeRoot" class="notice-board-shell"></div>
     </section>
 
     <!-- [VIEW 3] 고객센터 (문의) -->
@@ -296,49 +144,27 @@
       <div id="spaSupportRoot" class="notice-board-shell"></div>
     </section>
 
-    <!-- [VIEW 4] 이벤트 (인게임이벤트 / 홈페이지이벤트 / 시즌이벤트 섹션별 블로그형 목록) -->
+    <!-- [VIEW 4] 이벤트 -->
     <section id="view-events" class="content-section" hidden>
       <div class="section-heading">
         <span>EVENTS</span>
         <h2>이벤트</h2>
-        <p>인게임·홈페이지·시즌 이벤트 섹션별 글을 확인하고 클릭해 확대해서 보세요.</p>
+        <p>인게임, 홈페이지, 시즌 이벤트를 확인하세요.</p>
       </div>
-      <div id="spaEventRoot" class="notice-board-shell" data-board-type="event"></div>
+      <div id="spaEventRoot" class="notice-board-shell"></div>
     </section>
-
-    <!-- [VIEW 5] 유저소통 (자유게시판 / 아이디어게시판 / 질문·팁 섹션별 블로그형 목록) -->
+    
+    <!-- [VIEW] 유저소통 (네이버 카페 스타일) -->
     <section id="view-community" class="content-section" hidden>
       <div class="section-heading">
         <span>COMMUNITY</span>
         <h2>유저소통</h2>
-        <p>자유게시판, 아이디어게시판, 질문·팁 섹션별 글과 #해시태그를 확인하고 클릭해 확대해서 보세요.</p>
+        <p>자유게시판, 아이디어 게시판과 #해시태그 검색으로 모험가들과 소통하세요.</p>
       </div>
-      <div id="spaCommunityRoot" class="notice-board-shell" data-board-type="community"></div>
+      <div id="spaCommunityRoot" class="notice-board-shell"></div>
     </section>
 
-    <!-- [VIEW 6] STAFF GUIDE -->
-    <section id="view-staff-guide" class="content-section" hidden>
-      <div class="section-heading">
-        <span>STAFF GUIDE</span>
-        <h2>GUIDE 안내 지침</h2>
-        <p id="spaGuideSubtitle">운영 및 안내 지침을 확인합니다.</p>
-      </div>
-      <div id="spaGuideBlocked" class="empty-state" hidden>GUIDE 이상 권한이 있는 로그인 사용자만 열람할 수 있습니다.</div>
-      <div id="spaGuideContent" hidden></div>
-    </section>
-
-    <!-- [VIEW 7] ADMIN -->
-    <section id="view-admin" class="content-section" hidden>
-      <div class="section-heading">
-        <span>ADMINISTRATION</span>
-        <h2>서버운영진 관리실</h2>
-        <p id="spaAdminSubtitle">운영 실적 및 비공개 기록지를 관리합니다.</p>
-      </div>
-      <div id="spaAdminBlocked" class="empty-state" hidden>GM 권한이 있는 로그인 사용자만 열람할 수 있습니다.</div>
-      <div id="spaAdminContent" hidden></div>
-    </section>
-
-    <!-- [VIEW 8] 게임가이드 -->
+    <!-- [VIEW 5] 게임가이드 -->
     <section id="view-guide" class="content-section" hidden>
       <div class="section-heading">
         <span>GAME GUIDE</span>
@@ -360,6 +186,41 @@
           <span>03 · COMMUNITY</span>
           <h3>거래 및 마을 생활</h3>
           <p>수확물과 요리를 상점이나 유저 간 거래로 판매하여 농장을 확장하고 다양한 꾸미기 요소를 해금할 수 있습니다.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- [VIEW 6] GUIDE 전용 안내 지침 -->
+    <section id="view-staff-guide" class="content-section" hidden>
+      <div class="section-heading">
+        <span>STAFF GUIDE</span>
+        <h2>GUIDE 안내 지침</h2>
+        <p id="spaGuideSubtitle">권한 확인 중...</p>
+      </div>
+      <div id="spaGuideBlocked" class="empty-state" hidden>접근 권한이 없습니다.</div>
+      <div id="spaGuideContent" class="about-content" hidden>
+        <p>신규 모험가 안내 및 커뮤니티 질의응답 시 친절하고 정확한 정보를 제공해 주세요.</p>
+      </div>
+    </section>
+
+    <!-- [VIEW 7] 서버운영진 관리 -->
+    <section id="view-admin" class="content-section" hidden>
+      <div class="section-heading">
+        <span>ADMINISTRATION</span>
+        <h2>서버운영진 관리실</h2>
+        <p id="spaAdminSubtitle">권한 확인 중...</p>
+      </div>
+      <div id="spaAdminBlocked" class="empty-state" hidden>접근 권한이 없습니다.</div>
+      <div id="spaAdminContent" class="notice-board-shell" hidden>
+        <div id="spaMasterAuditSection" hidden>
+          <div class="notice-toolbar">
+            <strong>최초 관리자 감사 로그 (HWARIN1824 전용)</strong>
+            <div style="display:flex;gap:8px;">
+              <button type="button" id="spaRefreshAuditBtn" class="notice-cat-btn">새로고침</button>
+              <button type="button" id="spaClearAllAuditBtn" class="notice-cat-btn" style="color:var(--danger);border-color:var(--danger);">전체 삭제</button>
+            </div>
+          </div>
+          <div id="spaAuditLogListContainer" style="margin-top:12px;"></div>
         </div>
       </div>
     </section>
@@ -464,7 +325,7 @@
     <button type="button" class="logout-button" id="logoutBtn">LOGOUT</button>
   </aside>
 
-  <!-- 06. LOGIN / REGISTER / FORGOT PW MODAL -->
+  <!-- 06. LOGIN / REGISTER MODAL -->
   <div class="modal-overlay" id="authModalOverlay">
     <div class="auth-modal">
       <button type="button" class="modal-close" id="closeAuthModalBtn" aria-label="닫기">×</button>
@@ -479,6 +340,7 @@
         <button type="button" data-tab="register">REGISTER</button>
       </div>
 
+      <!-- 로그인 폼 -->
       <form id="loginForm">
         <label for="loginUsername">Xbox 게이머태그 (아이디)</label>
         <input type="text" id="loginUsername" required autocomplete="username" />
@@ -486,14 +348,11 @@
         <label for="loginPassword">비밀번호</label>
         <input type="password" id="loginPassword" required autocomplete="current-password" />
 
-        <div style="display:flex;justify-content:flex-end;margin-top:8px;">
-          <button type="button" id="openForgotPwBtn" style="border:0;background:transparent;color:var(--accent);font-size:0.78rem;text-decoration:underline;">비밀번호를 잊으셨나요?</button>
-        </div>
-
         <div class="form-message" id="loginMessage"></div>
         <button type="submit" class="submit-button" id="loginSubmitBtn">LOGIN</button>
       </form>
 
+      <!-- 회원가입 폼 -->
       <form id="registerForm" hidden>
         <label for="regEmail">이메일</label>
         <div style="display:flex;gap:8px;">
@@ -522,27 +381,6 @@
         <p class="form-notice">※ 가입 후 Xbox 게이머태그는 변경할 수 없으니 신중히 입력해 주세요.</p>
         <div class="form-message" id="registerMessage"></div>
         <button type="submit" class="submit-button" id="registerSubmitBtn" disabled>이메일 인증 후 가입 가능</button>
-      </form>
-
-      <form id="forgotPwForm" hidden>
-        <label for="resetEmail">가입한 이메일</label>
-        <div style="display:flex;gap:8px;">
-          <input type="email" id="resetEmail" required autocomplete="email" placeholder="example@domain.com" />
-          <button type="button" id="sendResetCodeBtn">인증번호 발송</button>
-        </div>
-
-        <label for="resetCode">인증번호 6자리</label>
-        <input type="text" id="resetCode" required maxlength="6" placeholder="6자리 인증번호" />
-
-        <label for="resetNewPassword">새 비밀번호 (8자 이상)</label>
-        <input type="password" id="resetNewPassword" required minlength="8" autocomplete="new-password" />
-
-        <label for="resetNewPasswordConfirm">새 비밀번호 확인</label>
-        <input type="password" id="resetNewPasswordConfirm" required minlength="8" autocomplete="new-password" />
-
-        <div class="form-message" id="resetPwMessage"></div>
-        <button type="submit" class="submit-button" id="resetPwSubmitBtn">비밀번호 변경</button>
-        <button type="button" class="logout-button" id="backToLoginBtn" style="margin-top:8px;">로그인으로 돌아가기</button>
       </form>
     </div>
   </div>
@@ -574,40 +412,7 @@
     </div>
   </div>
 
-  <!-- 09. BOARD POST EXPANDED DETAIL MODAL (공지·이벤트·유저소통 공통) -->
-  <div class="modal-overlay" id="boardPostDetailModalOverlay">
-    <div class="auth-modal expanded-post-modal">
-      <button type="button" class="modal-close" id="closeBoardPostDetailBtn" aria-label="닫기">×</button>
-      <div class="auth-heading">
-        <span id="detailPostSectionBadge">SECTION</span>
-        <h2 id="detailPostTitle">게시글 제목</h2>
-        <p id="detailPostMeta">작성자 · 작성일</p>
-      </div>
-      <div class="blog-tag-list" id="detailPostTags"></div>
-      <div class="expanded-post-content" id="detailPostContent"></div>
-
-      <!-- GUIDE / MANAGER 읽음 표시 버튼 & GM 전용 읽음 명단 -->
-      <div id="detailNoticeReadArea" hidden>
-        <button type="button" class="submit-button" id="markNoticeReadActionBtn" hidden>공지 읽음 표시하기</button>
-        <div class="gm-readers-panel" id="gmNoticeReadersPanel" hidden>
-          <strong>GM 전용 · 읽음 확인 명단 (<span id="gmReadersCount">0</span>명)</strong>
-          <div id="gmNoticeReadersList" style="margin-top:6px;"></div>
-        </div>
-      </div>
-
-      <!-- 댓글 영역 -->
-      <div class="comment-box-wrap" id="detailPostCommentsArea">
-        <h4>댓글</h4>
-        <div id="detailPostCommentsList"></div>
-        <form id="detailPostCommentForm" style="margin-top:10px;display:flex;gap:8px;">
-          <input type="text" id="detailPostCommentInput" placeholder="댓글을 입력하세요" maxlength="2000" style="flex:1;" />
-          <button type="submit" class="submit-button" style="width:auto;padding:0 16px;">등록</button>
-        </form>
-      </div>
-    </div>
-  </div>
-
-  <!-- 10. SCRIPTS -->
+  <!-- 09. SCRIPTS -->
   <script src="/js/main.js"></script>
   <script src="/js/spa-router.js"></script>
 </body>
