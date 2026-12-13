@@ -3609,7 +3609,7 @@ async function deliverVerificationEmail(env, { to, subject, html, body, code, pu
     if (!res.ok) {
       throw new Error(`MAIL_API_URL HTTP ${res.status}: ${rawText.slice(0, 300)}`);
     }
-    if (parsed && (parsed.ok === false || parsed.success === false)) {
+    if (parsed && (parsed.ok === false || parsed.success === false || parsed.error)) {
       throw new Error(`MAIL_API_URL 실패: ${parsed.error || parsed.message || rawText.slice(0, 300)}`);
     }
     if (!parsed && /error|fail|unauthorized|invalid/i.test(rawText)) {
@@ -3989,16 +3989,28 @@ async function updateMemberRole(request, env) {
 
     const targetUser = await env.DB.prepare(`SELECT id, username, nickname, role FROM users WHERE id = ? LIMIT 1`).bind(userId).first();
     if (!targetUser) return errorResponse("대상 회원을 찾을 수 없습니다.", 404);
-    if (isMasterGM(targetUser)) return errorResponse("최초 관리자 계정의 등급은 변경할 수 없습니다.", 403);
 
-    const prevRole = normalizeRole(targetUser.role);
-    await env.DB.prepare(`UPDATE users SET role = ? WHERE id = ?`).bind(nextRole, userId).run();
+    const oldRole = normalizeRole(targetUser.role);
+    const actorIsMaster = isMasterGM(currentUser);
+    const targetIsMaster = isMasterGM(targetUser);
+
+    if (targetIsMaster) {
+      return errorResponse("최초 관리자 계정의 등급은 변경할 수 없습니다.", 403);
+    }
+    if (nextRole === "GM" && !actorIsMaster) {
+      return errorResponse("GM 권한은 최초 관리자만 부여할 수 있습니다.", 403);
+    }
+    if (oldRole === "GM" && !actorIsMaster) {
+      return errorResponse("다른 GM의 권한을 변경하거나 회수할 수 없습니다. 최초 관리자만 가능합니다.", 403);
+    }
+
+    await env.DB.prepare(`UPDATE users SET role = ?, updated_at = ? WHERE id = ?`).bind(nextRole, new Date().toISOString(), userId).run();
 
     await writeAuditLog(env, request, currentUser, {
       action: "USER_ROLE_UPDATE",
       targetType: "USER",
       targetId: userId,
-      detail: { targetUsername: targetUser.username, targetNickname: targetUser.nickname, prevRole, nextRole }
+      detail: { targetUsername: targetUser.username, targetNickname: targetUser.nickname, prevRole: oldRole, nextRole }
     });
 
     return json({ success: true, message: "회원 등급이 변경되었습니다.", member: { id: targetUser.id, username: targetUser.username, nickname: targetUser.nickname, role: nextRole } });
@@ -4011,7 +4023,6 @@ async function updateMemberRole(request, env) {
 /* =========================
    API ROUTER & ENTRYPOINT
 ========================= */
-
 async function handleApi(request, env, pathname) {
   const method = request.method.toUpperCase();
 
