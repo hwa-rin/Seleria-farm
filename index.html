@@ -2,17 +2,17 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>SELERIA FARM | 셀레리아팜 공식 홈페이지</title>
   <link rel="stylesheet" href="/css/style.css" />
 </head>
 <body data-theme="dark">
 
   <!-- 01. HEADER & NAVIGATION -->
-  <header class="site-header">
+  <header class="site-header" id="siteHeader">
     <a href="#home" data-spa-view="home" class="logo">SELERIA FARM</a>
 
-    <nav class="main-nav" id="mainNav">
+    <nav class="main-nav" id="mainNav" aria-label="주요 메뉴">
       <a href="#notices" data-spa-view="notices">공지사항</a>
       <a href="#events" data-spa-view="events">이벤트</a>
       <a href="#community" data-spa-view="community">유저소통</a>
@@ -21,9 +21,8 @@
       <a href="#staff-guide" data-spa-view="staff-guide" id="navGuideMenu" hidden>GUIDE</a>
       <a href="#admin" data-spa-view="admin" id="navAdminMenu" hidden>서버운영진</a>
     </nav>
-    
+
     <div class="header-actions">
-      <!-- 알림 벨 (로그인 시 노출) -->
       <div class="notification-wrapper" id="notificationWrapper" hidden>
         <button type="button" class="icon-button" id="notificationBellBtn" aria-label="알림" aria-expanded="false">🔔</button>
         <span class="notification-badge" id="notificationBadge" hidden>0</span>
@@ -33,7 +32,6 @@
             <div style="display:flex;gap:8px;">
               <button type="button" id="enablePushBtn" style="border:0;background:transparent;color:var(--accent);font-size:0.72rem;">푸시 설정</button>
               <button type="button" id="markAllReadBtn" style="border:0;background:transparent;color:var(--accent);font-size:0.72rem;">모두 읽음</button>
-              <button type="button" id="deleteAllNotificationsBtn" style="border:0;background:transparent;color:var(--danger);font-size:0.72rem;">일괄삭제</button>
             </div>
           </div>
           <div id="notificationList">
@@ -45,7 +43,7 @@
       <button type="button" class="icon-button" id="themeToggle" aria-label="테마 전환">☼</button>
       <button type="button" class="header-button" id="openAuthBtn">LOGIN</button>
       <button type="button" class="header-button" id="openProfileBtn" hidden>MY PAGE</button>
-      <button type="button" class="menu-toggle" id="menuToggle" aria-label="메뉴 열기">☰</button>
+      <button type="button" class="menu-toggle" id="menuToggle" aria-label="메뉴 열기" aria-expanded="false">☰</button>
     </div>
   </header>
 
@@ -70,7 +68,6 @@
         </div>
       </section>
 
-      <!-- 최신 공지사항 미리보기 -->
       <section class="content-section">
         <div class="section-heading">
           <span>ANNOUNCEMENTS</span>
@@ -82,7 +79,6 @@
         </div>
       </section>
 
-      <!-- 주요 콘텐츠 소개 -->
       <section class="content-section">
         <div class="section-heading">
           <span>CONTENTS</span>
@@ -153,8 +149,8 @@
       </div>
       <div id="spaEventRoot" class="notice-board-shell"></div>
     </section>
-    
-    <!-- [VIEW] 유저소통 (네이버 카페 스타일) -->
+
+    <!-- [VIEW] 유저소통 -->
     <section id="view-community" class="content-section" hidden>
       <div class="section-heading">
         <span>COMMUNITY</span>
@@ -162,6 +158,28 @@
         <p>자유게시판, 아이디어 게시판과 #해시태그 검색으로 모험가들과 소통하세요.</p>
       </div>
       <div id="spaCommunityRoot" class="notice-board-shell"></div>
+    </section>
+
+    <!-- [VIEW] STAFF GUIDE -->
+    <section id="view-staff-guide" class="content-section" hidden>
+      <div class="section-heading">
+        <span>STAFF GUIDE</span>
+        <h2>GUIDE 안내 지침</h2>
+        <p id="spaGuideSubtitle">운영 및 안내 지침을 확인합니다.</p>
+      </div>
+      <div id="spaGuideBlocked" class="empty-state" hidden>GUIDE 이상 권한이 있는 로그인 사용자만 열람할 수 있습니다.</div>
+      <div id="spaGuideContent" hidden></div>
+    </section>
+
+    <!-- [VIEW] ADMIN -->
+    <section id="view-admin" class="content-section" hidden>
+      <div class="section-heading">
+        <span>ADMINISTRATION</span>
+        <h2>서버운영진 관리실</h2>
+        <p id="spaAdminSubtitle">운영 실적 및 비공개 기록지를 관리합니다.</p>
+      </div>
+      <div id="spaAdminBlocked" class="empty-state" hidden>GM 권한이 있는 로그인 사용자만 열람할 수 있습니다.</div>
+      <div id="spaAdminContent" hidden></div>
     </section>
 
     <!-- [VIEW 5] 게임가이드 -->
@@ -186,41 +204,6 @@
           <span>03 · COMMUNITY</span>
           <h3>거래 및 마을 생활</h3>
           <p>수확물과 요리를 상점이나 유저 간 거래로 판매하여 농장을 확장하고 다양한 꾸미기 요소를 해금할 수 있습니다.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- [VIEW 6] GUIDE 전용 안내 지침 -->
-    <section id="view-staff-guide" class="content-section" hidden>
-      <div class="section-heading">
-        <span>STAFF GUIDE</span>
-        <h2>GUIDE 안내 지침</h2>
-        <p id="spaGuideSubtitle">권한 확인 중...</p>
-      </div>
-      <div id="spaGuideBlocked" class="empty-state" hidden>접근 권한이 없습니다.</div>
-      <div id="spaGuideContent" class="about-content" hidden>
-        <p>신규 모험가 안내 및 커뮤니티 질의응답 시 친절하고 정확한 정보를 제공해 주세요.</p>
-      </div>
-    </section>
-
-    <!-- [VIEW 7] 서버운영진 관리 -->
-    <section id="view-admin" class="content-section" hidden>
-      <div class="section-heading">
-        <span>ADMINISTRATION</span>
-        <h2>서버운영진 관리실</h2>
-        <p id="spaAdminSubtitle">권한 확인 중...</p>
-      </div>
-      <div id="spaAdminBlocked" class="empty-state" hidden>접근 권한이 없습니다.</div>
-      <div id="spaAdminContent" class="notice-board-shell" hidden>
-        <div id="spaMasterAuditSection" hidden>
-          <div class="notice-toolbar">
-            <strong>최초 관리자 감사 로그 (HWARIN1824 전용)</strong>
-            <div style="display:flex;gap:8px;">
-              <button type="button" id="spaRefreshAuditBtn" class="notice-cat-btn">새로고침</button>
-              <button type="button" id="spaClearAllAuditBtn" class="notice-cat-btn" style="color:var(--danger);border-color:var(--danger);">전체 삭제</button>
-            </div>
-          </div>
-          <div id="spaAuditLogListContainer" style="margin-top:12px;"></div>
         </div>
       </div>
     </section>
@@ -340,7 +323,6 @@
         <button type="button" data-tab="register">REGISTER</button>
       </div>
 
-      <!-- 로그인 폼 -->
       <form id="loginForm">
         <label for="loginUsername">Xbox 게이머태그 (아이디)</label>
         <input type="text" id="loginUsername" required autocomplete="username" />
@@ -352,7 +334,6 @@
         <button type="submit" class="submit-button" id="loginSubmitBtn">LOGIN</button>
       </form>
 
-      <!-- 회원가입 폼 -->
       <form id="registerForm" hidden>
         <label for="regEmail">이메일</label>
         <div style="display:flex;gap:8px;">
