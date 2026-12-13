@@ -3183,31 +3183,6 @@ async function markNotificationsRead(request, env) {
   }
 }
 
-async function deleteNotifications(request, env, notificationId = null) {
-  try {
-    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
-    const user = await getCurrentUser(request, env);
-    if (!user) return errorResponse("로그인이 필요합니다.", 401);
-
-    await ensureSupportTables(env);
-
-    if (notificationId) {
-      await env.DB.prepare(`
-        DELETE FROM notifications WHERE id = ? AND recipient_id = ?
-      `).bind(String(notificationId), user.id).run();
-      return json({ success: true, message: "알림을 삭제했습니다." });
-    }
-
-    await env.DB.prepare(`
-      DELETE FROM notifications WHERE recipient_id = ?
-    `).bind(user.id).run();
-    return json({ success: true, message: "모든 알림을 삭제했습니다." });
-  } catch (error) {
-    console.error("알림 삭제 오류:", error);
-    return errorResponse("알림 삭제 중 오류가 발생했습니다.", 500);
-  }
-}
-
 async function savePushSubscription(request, env) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
@@ -3901,24 +3876,7 @@ async function updateMemberRole(request, env) {
     if (isMasterGM(targetUser)) return errorResponse("최초 관리자 계정의 등급은 변경할 수 없습니다.", 403);
 
     const prevRole = normalizeRole(targetUser.role);
-    const masterActor = isMasterGM(currentUser);
-    const targetIsGM = isMasterGM(targetUser) || prevRole === "GM";
-    if (!masterActor && (targetIsGM || nextRole === "GM")) {
-      return errorResponse("일반 GM은 GM 등급을 부여하거나 기존 GM의 등급을 변경할 수 없습니다.", 403);
-    }
-    if (prevRole === nextRole) {
-      return json({ success: true, message: "변경된 등급이 없습니다.", member: { id: targetUser.id, username: targetUser.username, nickname: targetUser.nickname, role: nextRole } });
-    }
-
     await env.DB.prepare(`UPDATE users SET role = ? WHERE id = ?`).bind(nextRole, userId).run();
-    const actorName = currentUser.nickname || currentUser.username || "최초 관리자";
-    await createNotificationsForUsers(env, [userId], {
-      category: "USER_ROLE_CHANGED",
-      title: "회원 등급 변경",
-      body: `${actorName}님이 회원님의 등급을 ${prevRole}에서 ${nextRole}(으)로 변경했습니다.`,
-      actorName,
-      targetGamertag: targetUser.username
-    });
 
     await writeAuditLog(env, request, currentUser, {
       action: "USER_ROLE_UPDATE",
@@ -3927,62 +3885,10 @@ async function updateMemberRole(request, env) {
       detail: { targetUsername: targetUser.username, targetNickname: targetUser.nickname, prevRole, nextRole }
     });
 
-    return json({ success: true, message: "회원 등급이 변경되었으며 당사자에게 알림을 보냈습니다.", member: { id: targetUser.id, username: targetUser.username, nickname: targetUser.nickname, role: nextRole } });
+    return json({ success: true, message: "회원 등급이 변경되었습니다.", member: { id: targetUser.id, username: targetUser.username, nickname: targetUser.nickname, role: nextRole } });
   } catch (error) {
     console.error("회원 등급 변경 오류:", error);
     return errorResponse("회원 등급 변경 중 오류가 발생했습니다.", 500);
-  }
-}
-
-async function updateMemberGamertag(request, env) {
-  try {
-    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
-    const actor = await getCurrentUser(request, env);
-    if (!actor) return errorResponse("로그인이 필요합니다.", 401);
-    if (!isMasterGM(actor)) return errorResponse("게이머태그 변경은 최초 관리자만 할 수 있습니다.", 403);
-
-    const data = await request.json();
-    const userId = String(data.userId || "").trim();
-    const nextGamertag = String(data.gamertag || "").trim();
-    if (!userId) return errorResponse("대상 회원을 선택해 주세요.");
-    if (!/^[A-Za-z0-9_ ]{2,20}$/.test(nextGamertag)) {
-      return errorResponse("Xbox 게이머태그는 영문, 숫자, 밑줄(_), 공백 2~20자만 가능합니다.");
-    }
-    if (nextGamertag.toLowerCase() === MASTER_GM_USERNAME.toLowerCase() && userId !== MASTER_GM_USER_ID) {
-      return errorResponse("최초 관리자 전용 게이머태그는 다른 회원이 사용할 수 없습니다.", 403);
-    }
-
-    const target = await env.DB.prepare(`SELECT id, username, nickname, role FROM users WHERE id = ? LIMIT 1`).bind(userId).first();
-    if (!target) return errorResponse("대상 회원을 찾을 수 없습니다.", 404);
-    const previousGamertag = String(target.username || "");
-    if (previousGamertag === nextGamertag) {
-      return json({ success: true, message: "변경된 게이머태그가 없습니다.", gamertag: previousGamertag });
-    }
-
-    const duplicate = await env.DB.prepare(`SELECT id FROM users WHERE lower(username) = lower(?) AND id != ? LIMIT 1`).bind(nextGamertag, userId).first();
-    if (duplicate) return errorResponse("이미 사용 중인 게이머태그입니다.");
-
-    await env.DB.prepare(`UPDATE users SET username = ? WHERE id = ?`).bind(nextGamertag, userId).run();
-    const actorName = actor.nickname || actor.username || "최초 관리자";
-    await createNotificationsForUsers(env, [userId], {
-      category: "GAMERTAG_CHANGED",
-      title: "게이머태그 변경",
-      body: `${actorName}님이 회원님의 Xbox 게이머태그를 변경했습니다.\n변경 전: ${previousGamertag}\n변경 후: ${nextGamertag}\n로그인할 때도 새 게이머태그를 사용해 주세요.`,
-      actorName,
-      targetGamertag: nextGamertag
-    });
-
-    await writeAuditLog(env, request, actor, {
-      action: "USER_GAMERTAG_UPDATE",
-      targetType: "USER",
-      targetId: userId,
-      detail: { previousGamertag, nextGamertag, targetNickname: target.nickname }
-    });
-
-    return json({ success: true, message: "게이머태그가 변경되었으며 당사자에게 알림을 보냈습니다.", previousGamertag, gamertag: nextGamertag });
-  } catch (error) {
-    console.error("게이머태그 변경 오류:", error);
-    return errorResponse("게이머태그 변경 중 오류가 발생했습니다.", 500);
   }
 }
 
@@ -4029,7 +3935,6 @@ async function handleApi(request, env, pathname) {
 
   if (pathname === "/api/admin/members" && method === "GET") return listMembers(request, env);
   if (pathname === "/api/admin/members/role" && method === "POST") return updateMemberRole(request, env);
-  if (pathname === "/api/admin/members/gamertag" && method === "POST") return updateMemberGamertag(request, env);
   const memberDeleteMatch = pathname.match(/^\/api\/admin\/members\/([^/]+)$/);
   if (memberDeleteMatch && method === "DELETE") return deleteMemberByMasterGM(request, env, decodeURIComponent(memberDeleteMatch[1]));
 
@@ -4109,9 +4014,6 @@ async function handleApi(request, env, pathname) {
 
   if (pathname === "/api/notifications" && method === "GET") return listNotifications(request, env);
   if (pathname === "/api/notifications/read" && method === "POST") return markNotificationsRead(request, env);
-  if (pathname === "/api/notifications" && method === "DELETE") return deleteNotifications(request, env);
-  const notificationDeleteMatch = pathname.match(/^\/api\/notifications\/([^/]+)$/);
-  if (notificationDeleteMatch && method === "DELETE") return deleteNotifications(request, env, decodeURIComponent(notificationDeleteMatch[1]));
   if (pathname === "/api/push/subscribe" && method === "POST") return savePushSubscription(request, env);
 
   if (pathname === "/api/audit-logs" && method === "GET") return listAuditLogs(request, env);
