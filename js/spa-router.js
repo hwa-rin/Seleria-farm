@@ -1,1481 +1,1105 @@
-/* =========================================================
-   SELERIA FARM — UNIFIED SPA ROUTER (js/spa-router.js)
-========================================================= */
+/* =========================
+   SELERIA FARM SPA ROUTER & VIEWS
+========================= */
+
 (function () {
-  const SPA_VIEWS = ['home', 'notices', 'support', 'events', 'community', 'guide', 'staff-guide', 'admin'];
-  let activeView = 'home';
-  let hasCheckedInitialNoticeAlert = false;
-
-  document.addEventListener('DOMContentLoaded', () => {
-    bindSpaNavigation();
-    bindMainJsHooks();
-    const initialHash = window.location.hash.replace('#', '');
-    const startView = SPA_VIEWS.includes(initialHash) ? initialHash : 'home';
-    switchSpaView(startView, false);
-  });
-
-  window.addEventListener('hashchange', () => {
-    const hash = window.location.hash.replace('#', '');
-    if (SPA_VIEWS.includes(hash) && hash !== activeView) {
-      switchSpaView(hash, false);
-    }
-  });
-
-  function bindSpaNavigation() {
-    document.addEventListener('click', (e) => {
-      const trigger = e.target.closest('[data-spa-view]');
-      if (!trigger) return;
-      e.preventDefault();
-      const targetView = trigger.dataset.spaView;
-      if (SPA_VIEWS.includes(targetView)) {
-        document.getElementById('mainNav')?.classList.remove('active');
-        switchSpaView(targetView, true);
-      }
-    });
-
-    const supportBtn = document.getElementById('supportBtn');
-    if (supportBtn) {
-      supportBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        switchSpaView('support', true);
-      }, true);
-    }
-  }
-
-  function bindMainJsHooks() {
-    if (typeof window.updateAuthUI === 'function') {
-      const origUpdate = window.updateAuthUI;
-      window.updateAuthUI = function () {
-        origUpdate.apply(this, arguments);
-        syncActiveSpaView();
-      };
-    }
-  }
-
-  window.switchSpaView = function (viewName, pushHash = true) {
-    if (!SPA_VIEWS.includes(viewName)) viewName = 'home';
-    activeView = viewName;
-
-    SPA_VIEWS.forEach((v) => {
-      const el = document.getElementById(`view-${v}`);
-      if (el) el.hidden = v !== viewName;
-    });
-
-    document.querySelectorAll('#mainNav a[data-spa-view]').forEach((a) => {
-      a.classList.toggle('active', a.dataset.spaView === viewName);
-    });
-
-    if (pushHash && window.location.hash !== `#${viewName}`) {
-      history.replaceState(null, '', `#${viewName}`);
-    }
-
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    syncActiveSpaView();
-  };
-
-  async function syncActiveSpaView() {
-    if (activeView === 'home') await renderHomeNoticePreview();
-    else if (activeView === 'notices') await renderRichCafeBoard('notice', 'spaNoticeRoot');
-    else if (activeView === 'events') await renderRichCafeBoard('event', 'spaEventRoot');
-    else if (activeView === 'community') await renderRichCafeBoard('community', 'spaCommunityRoot');
-    else if (activeView === 'support') await renderSpaSupport('spaSupportRoot');
-    else if (activeView === 'staff-guide') await renderSpaStaffGuide();
-    else if (activeView === 'admin') await renderSpaAdmin();
-  }
-
-  function getUserSafe() {
-    return typeof currentUser !== 'undefined' ? currentUser : null;
-  }
-
-  function isStaffSafe(user) {
-    if (!user) return false;
-    const role = (user.role || '').toUpperCase();
-    return role === 'MANAGER' || role === 'GM' || Boolean(user.isMasterGM);
-  }
-
-  function isMasterSafe(user) {
-    if (!user) return false;
-    return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'hwarin1824';
-  }
-
-  function makeEl(tag, styles, text) {
-    const el = document.createElement(tag);
-    if (styles) el.style.cssText = styles;
-    if (text !== undefined) el.textContent = text;
-    return el;
-  }
-
-  function stripHtmlToText(rawHtml) {
-    const div = document.createElement('div');
-    div.innerHTML = String(rawHtml || '');
-    return (div.textContent || div.innerText || '').trim();
-  }
-
-  /* =========================
-     01. HOME NOTICE PREVIEW
-  ========================= */
-  async function renderHomeNoticePreview() {
-    const container = document.getElementById('homeNoticePreviewList');
-    if (!container) return;
-    try {
-      const data = await apiRequest('/notices', { method: 'GET' });
-      const allPosts = Array.isArray(data.posts) ? data.posts : [];
-
-      if (!hasCheckedInitialNoticeAlert && allPosts.length > 0 && typeof window.checkNoticeBannerAlerts === 'function') {
-        hasCheckedInitialNoticeAlert = true;
-        window.checkNoticeBannerAlerts(allPosts);
-      }
-
-      const list = allPosts.slice(0, 3);
-      if (list.length === 0) {
-        container.innerHTML = '<div class="empty-state">등록된 공지사항이 없습니다.</div>';
-        return;
-      }
-      container.innerHTML = '';
-      list.forEach((n) => {
-        const card = makeEl('div', 'padding:1.25rem 1.5rem;');
-        card.className = 'content-card clickable-card';
-        card.dataset.spaView = 'notices';
-        const top = makeEl('div', 'display:flex;justify-content:space-between;margin-bottom:4px;');
-        top.appendChild(makeEl('span', 'font-size:0.74rem;font-weight:700;color:var(--accent);', `[${n.categoryLabel}]`));
-        top.appendChild(makeEl('small', 'font-size:0.72rem;color:var(--text-muted);', formatDate(n.publishedAt)));
-        card.appendChild(top);
-        card.appendChild(makeEl('h3', 'margin:0.2rem 0;font-size:1rem;', n.title));
-        card.appendChild(makeEl('p', 'font-size:0.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', stripHtmlToText(n.content)));
-        container.appendChild(card);
-      });
-    } catch (err) {
-      container.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
-    }
-  }
-
-  /* =========================
-     02. STAFF GUIDE (GUIDE 안내 지침 + 읽음 확인)
-  ========================= */
-  let staffGuideTab = 'list';
-
-  async function renderSpaStaffGuide() {
-    const user = getUserSafe();
-    const role = (user?.role || '').toUpperCase();
-    const allowed = Boolean(user && (role === 'GUIDE' || role === 'MANAGER' || role === 'GM' || isMasterSafe(user)));
-    const canWrite = isStaffSafe(user);
-
-    const subEl = document.getElementById('spaGuideSubtitle');
-    const blockEl = document.getElementById('spaGuideBlocked');
-    const contentEl = document.getElementById('spaGuideContent');
-    if (!subEl || !blockEl || !contentEl) return;
-
-    if (!allowed) {
-      subEl.textContent = '접근이 제한된 공간입니다.';
-      blockEl.hidden = false;
-      contentEl.hidden = true;
-      return;
-    }
-
-    subEl.textContent = `${user.nickname} (${user.username}) · 등급: ${user.roleName}`;
-    blockEl.hidden = true;
-    contentEl.hidden = false;
-    contentEl.className = 'notice-board-shell';
-    contentEl.innerHTML = '';
-
-    const tabRow = makeEl('div', 'display:flex;justify-content:center;gap:10px;margin-bottom:1.5rem;');
-    const listTabBtn = makeEl('button', '', '안내 지침 목록');
-    listTabBtn.type = 'button';
-    listTabBtn.className = `notice-cat-btn ${staffGuideTab === 'list' ? 'active' : ''}`;
-    listTabBtn.onclick = () => {
-      staffGuideTab = 'list';
-      renderSpaStaffGuide();
-    };
-    tabRow.appendChild(listTabBtn);
-
-    if (canWrite) {
-      const writeTabBtn = makeEl('button', '', '+ 새 지침 작성');
-      writeTabBtn.type = 'button';
-      writeTabBtn.className = `notice-cat-btn ${staffGuideTab === 'write' ? 'active' : ''}`;
-      writeTabBtn.onclick = () => {
-        staffGuideTab = 'write';
-        renderSpaStaffGuide();
-      };
-      tabRow.appendChild(writeTabBtn);
-    }
-    contentEl.appendChild(tabRow);
-
-    if (canWrite && staffGuideTab === 'write') {
-      const form = makeEl('form', '');
-      form.className = 'notice-write-box';
-
-      const formTitle = makeEl('strong', '', 'GUIDE 지침 작성');
-      formTitle.id = 'sgFormTitle';
-      const editIdInput = makeEl('input', '');
-      editIdInput.type = 'hidden';
-      editIdInput.id = 'sgEditId';
-
-      const titleInput = makeEl('input', '');
-      titleInput.type = 'text';
-      titleInput.id = 'sgTitleInput';
-      titleInput.placeholder = '지침 제목을 입력하세요 (예: 신규 유저 응대 및 안내 수칙)';
-      titleInput.required = true;
-
-      const bodyInput = makeEl('textarea', '');
-      bodyInput.id = 'sgContentInput';
-      bodyInput.rows = 8;
-      bodyInput.placeholder = 'GUIDE에게 전달할 상세 안내 지침 내용을 입력하세요.';
-      bodyInput.required = true;
-
-      const btnRow = makeEl('div', 'display:flex;gap:10px;');
-      const submitBtn = makeEl('button', 'flex:1;', '등록하기');
-      submitBtn.type = 'submit';
-      submitBtn.id = 'sgSubmitBtn';
-      submitBtn.className = 'submit-button';
-
-      const cancelBtn = makeEl('button', '', '취소');
-      cancelBtn.type = 'button';
-      cancelBtn.className = 'header-button';
-      cancelBtn.onclick = () => {
-        staffGuideTab = 'list';
-        renderSpaStaffGuide();
-      };
-
-      btnRow.append(submitBtn, cancelBtn);
-      form.append(formTitle, editIdInput, titleInput, bodyInput, btnRow);
-
-      form.onsubmit = async (e) => {
-        e.preventDefault();
-        const editId = editIdInput.value;
-        try {
-          const res = await apiRequest(editId ? `/staff-guides/${encodeURIComponent(editId)}` : '/staff-guides', {
-            method: editId ? 'PUT' : 'POST',
-            body: JSON.stringify({
-              title: titleInput.value.trim(),
-              content: bodyInput.value.trim()
-            })
-          });
-          alert(res.message || '저장되었습니다.');
-          staffGuideTab = 'list';
-          await renderSpaStaffGuide();
-        } catch (err) {
-          alert(err.message);
-        }
-      };
-
-      contentEl.appendChild(form);
-      return;
-    }
-
-    const listWrap = makeEl('div', '');
-    listWrap.innerHTML = '<div class="empty-state">GUIDE 안내 지침을 불러오는 중...</div>';
-    contentEl.appendChild(listWrap);
-
-    try {
-      const data = await apiRequest('/staff-guides', { method: 'GET' });
-      const guides = Array.isArray(data.guides) ? data.guides : [];
-
-      if (guides.length === 0) {
-        listWrap.innerHTML = '<div class="empty-state">등록된 GUIDE 안내 지침이 없습니다.</div>';
-        return;
-      }
-
-      listWrap.innerHTML = '';
-      guides.forEach((g) => {
-        const card = makeEl('div', 'padding:1.5rem;margin-bottom:14px;');
-        card.className = 'content-card';
-
-        const top = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;');
-        top.appendChild(makeEl('span', 'font-size:0.76rem;font-weight:700;color:var(--accent);', `작성자: ${g.authorName} (${g.authorRole}) · ${new Date(g.createdAt).toLocaleString('ko-KR')}`));
-
-        if (canWrite) {
-          const actBtns = makeEl('div', 'display:flex;gap:6px;');
-          const editBtn = makeEl('button', '', '수정');
-          editBtn.type = 'button';
-          editBtn.className = 'notice-cat-btn';
-          editBtn.onclick = async () => {
-            staffGuideTab = 'write';
-            await renderSpaStaffGuide();
-            const titleEl = document.getElementById('sgFormTitle');
-            const idEl = document.getElementById('sgEditId');
-            const tInp = document.getElementById('sgTitleInput');
-            const cInp = document.getElementById('sgContentInput');
-            const sBtn = document.getElementById('sgSubmitBtn');
-            if (titleEl) titleEl.textContent = 'GUIDE 안내 지침 수정';
-            if (idEl) idEl.value = g.id;
-            if (tInp) tInp.value = g.title;
-            if (cInp) cInp.value = g.content;
-            if (sBtn) sBtn.textContent = '수정 완료';
-          };
-
-          const delBtn = makeEl('button', 'border-color:var(--danger);color:var(--danger);', '삭제');
-          delBtn.type = 'button';
-          delBtn.className = 'notice-cat-btn';
-          delBtn.onclick = async () => {
-            if (!confirm('이 안내 지침을 삭제하시겠습니까?')) return;
-            try {
-              await apiRequest(`/staff-guides/${encodeURIComponent(g.id)}`, { method: 'DELETE' });
-              await renderSpaStaffGuide();
-            } catch (err) {
-              alert(err.message);
-            }
-          };
-          actBtns.append(editBtn, delBtn);
-          top.appendChild(actBtns);
-        }
-
-        const titleEl = makeEl('h3', 'font-size:1.12rem;color:var(--text-main);margin-bottom:10px;', g.title);
-        const bodyEl = makeEl('div', 'font-size:0.9rem;color:var(--text-sub);white-space:pre-wrap;line-height:1.75;padding-bottom:14px;border-bottom:1px solid var(--card-border);margin-bottom:12px;', g.content);
-
-        const footer = makeEl('div', 'display:flex;flex-direction:column;gap:10px;');
-        const readActionRow = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;');
-
-        const readers = Array.isArray(g.readers) ? g.readers : [];
-        const guideReaders = readers.filter((r) => r.role === 'GUIDE');
-
-        readActionRow.appendChild(makeEl('strong', 'font-size:0.8rem;color:var(--accent);', `지침 확인 완료 인원: 총 ${readers.length}명 (GUIDE ${guideReaders.length}명)`));
-
-        const readBtn = makeEl('button', 'padding:6px 16px;border-radius:999px;font-size:0.78rem;font-weight:700;', g.hasReadByMe ? '지침 읽음 확인됨' : '지침을 모두 읽었습니다 (확인 버튼)');
-        readBtn.type = 'button';
-        readBtn.className = g.hasReadByMe ? 'notice-cat-btn active' : 'submit-button';
-        readBtn.style.marginTop = '0';
-        readBtn.onclick = async () => {
-          try {
-            await apiRequest(`/staff-guides/${encodeURIComponent(g.id)}/read`, { method: 'POST' });
-            await renderSpaStaffGuide();
-          } catch (err) {
-            alert(err.message);
-          }
-        };
-        readActionRow.appendChild(readBtn);
-        footer.appendChild(readActionRow);
-
-        if (readers.length > 0) {
-          const badgeBox = makeEl('div', 'display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;border-radius:8px;background:var(--surface-elevated);');
-          readers.forEach((rd) => {
-            const readTime = new Date(rd.readAt).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-            const tag = makeEl('span', `padding:3px 9px;border-radius:999px;font-size:0.74rem;border:1px solid var(--card-border);background:var(--input-bg);color:${rd.role === 'GUIDE' ? 'var(--success)' : 'var(--text-sub)'};`, `${rd.nickname}(${rd.gamertag}) [${rd.role}] · ${readTime}`);
-            badgeBox.appendChild(tag);
-          });
-          footer.appendChild(badgeBox);
-        } else {
-          footer.appendChild(makeEl('small', 'font-size:0.75rem;color:var(--text-muted);', '아직 읽음 확인 버튼을 누른 인원이 없습니다.'));
-        }
-
-        card.append(top, titleEl, bodyEl, footer);
-        listWrap.appendChild(card);
-      });
-    } catch (err) {
-      listWrap.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
-    }
-  }
-
-  /* =========================
-     03. ADMIN DASHBOARD (응대 실적 · 비공개 기록지 · HWARIN1824 전용 모드)
-  ========================= */
-  let masterOnlyToggleMode = false;
-
-  async function renderSpaAdmin() {
-    const user = getUserSafe();
-    const master = isMasterSafe(user);
-    const isGM = Boolean(user && ((user.role || '').toUpperCase() === 'GM' || master));
-    const subEl = document.getElementById('spaAdminSubtitle');
-    const blockEl = document.getElementById('spaAdminBlocked');
-    const contentEl = document.getElementById('spaAdminContent');
-    if (!subEl || !blockEl || !contentEl) return;
-
-    if (!isGM) {
-      subEl.textContent = '접근이 제한된 공간입니다.';
-      blockEl.hidden = false;
-      contentEl.hidden = true;
-      return;
-    }
-
-    subEl.textContent = `${user.nickname} (${user.username}) · 등급: ${user.roleName}`;
-    blockEl.hidden = true;
-    contentEl.hidden = false;
-    contentEl.innerHTML = '';
-
-    if (master) {
-      const toggleBar = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;padding:12px 16px;margin-bottom:1.5rem;border-radius:12px;background:var(--surface-elevated);border:1px solid var(--accent);flex-wrap:wrap;gap:10px;');
-      const labelWrap = makeEl('div', 'display:flex;flex-direction:column;');
-      labelWrap.append(
-        makeEl('strong', 'font-size:0.86rem;color:var(--accent);', masterOnlyToggleMode ? '최초 관리자(HWARIN1824) 전용 열람 모드 ON' : '일반 GM 공용 보기 모드'),
-        makeEl('small', 'font-size:0.74rem;color:var(--text-muted);', masterOnlyToggleMode ? '감사 로그 · 1년 누적 실적표 · 퇴사/변경자 내역 · 캐시 선택 삭제 · 영구삭제 권한이 활성화되었습니다.' : '전용 토글을 켜면 감사 로그, 1년 누적 실적표, 전직 운영진 기록이 표시됩니다.')
-      );
-
-      const actionGroup = makeEl('div', 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;');
-
-      const cacheBtn = makeEl('button', 'padding:7px 14px;border-radius:999px;font-size:0.78rem;font-weight:700;border:1px solid var(--danger);background:transparent;color:var(--danger);', '캐시 선택 삭제');
-      cacheBtn.type = 'button';
-      cacheBtn.onclick = () => {
-        if (typeof window.openMasterGmCacheClearModal === 'function') {
-          window.openMasterGmCacheClearModal();
-        }
-      };
-
-      const toggleBtn = makeEl('button', 'padding:7px 16px;border-radius:999px;font-size:0.78rem;font-weight:700;', masterOnlyToggleMode ? '전용 모드 끄기' : 'HWARIN1824 전용 모드 켜기');
-      toggleBtn.type = 'button';
-      toggleBtn.className = masterOnlyToggleMode ? 'notice-cat-btn' : 'submit-button';
-      toggleBtn.style.marginTop = '0';
-      toggleBtn.onclick = () => {
-        masterOnlyToggleMode = !masterOnlyToggleMode;
-        renderSpaAdmin();
-      };
-
-      actionGroup.append(cacheBtn, toggleBtn);
-      toggleBar.append(labelWrap, actionGroup);
-      contentEl.appendChild(toggleBar);
-    }
-
-    if (isGM || user.canViewStats) {
-      const statsSec = makeEl('div', 'margin-bottom:2.2rem;');
-      const now = new Date();
-      const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      const defaultYear = String(now.getFullYear());
-
-      const toolbar = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;');
-      toolbar.className = 'notice-toolbar';
-      const showAnnualTable = master && masterOnlyToggleMode;
-      toolbar.appendChild(makeEl('strong', '', showAnnualTable ? '연간(1~12월) 전체 운영진 누적 실적표 (전직자 포함)' : 'MANAGER 월별 응대 실적'));
-
-      const ctrl = makeEl('div', 'display:flex;align-items:center;gap:8px;');
-      const dateInput = makeEl('input', 'padding:6px 10px;border-radius:6px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);font-size:0.82rem;');
-      if (showAnnualTable) {
-        dateInput.type = 'number';
-        dateInput.min = '2024';
-        dateInput.max = '2099';
-        dateInput.value = defaultYear;
-        dateInput.style.width = '96px';
-      } else {
-        dateInput.type = 'month';
-        dateInput.value = defaultMonth;
-      }
-
-      const loadStatsBtn = makeEl('button', '', '조회');
-      loadStatsBtn.type = 'button';
-      loadStatsBtn.className = 'notice-cat-btn';
-      ctrl.append(dateInput, loadStatsBtn);
-      toolbar.appendChild(ctrl);
-
-      const statsContainer = makeEl('div', '');
-      statsSec.append(toolbar, statsContainer);
-      contentEl.appendChild(statsSec);
-
-      const fetchAndDrawStats = async () => {
-        statsContainer.innerHTML = '<div class="empty-state">실적 데이터를 불러오는 중...</div>';
-        try {
-          const query = showAnnualTable
-            ? `/stats/monthly?year=${encodeURIComponent(dateInput.value)}&month=${encodeURIComponent(`${dateInput.value}-01`)}`
-            : `/stats/monthly?month=${encodeURIComponent(dateInput.value)}`;
-          const res = await apiRequest(query, { method: 'GET' });
-          const items = Array.isArray(res.items) ? res.items : [];
-
-          if (items.length === 0) {
-            statsContainer.innerHTML = '<div class="empty-state">표시할 응대 실적이 없습니다.</div>';
-            return;
-          }
-
-          if (showAnnualTable) {
-            const tableWrap = makeEl('div', 'overflow-x:auto;border-radius:12px;border:1px solid var(--card-border);background:var(--card-bg);');
-            const table = makeEl('table', 'width:100%;border-collapse:collapse;font-size:0.8rem;text-align:center;min-width:760px;');
-
-            const thead = document.createElement('thead');
-            const headRow = makeEl('tr', 'background:var(--surface-elevated);border-bottom:1px solid var(--card-border);color:var(--accent);');
-            ['운영진 (게이머태그)', '구분', '1월', '2월', '3월', '4월', '5월', '6월', '7월', '8월', '9월', '10월', '11월', '12월', '연간누계'].forEach((h) => {
-              headRow.appendChild(makeEl('th', 'padding:10px 6px;font-weight:700;white-space:nowrap;', h));
-            });
-            thead.appendChild(headRow);
-            table.appendChild(thead);
-
-            const tbody = document.createElement('tbody');
-            items.forEach((row) => {
-              const tr = makeEl('tr', 'border-bottom:1px solid var(--card-border);');
-              if (row.isFormer) tr.style.background = 'rgba(232, 165, 184, 0.08)';
-
-              const nameTd = makeEl('td', 'padding:9px 10px;text-align:left;font-weight:600;white-space:nowrap;', `${row.operatorName} (${row.gamertag})`);
-              const roleTd = makeEl('td', `padding:9px 6px;font-size:0.72rem;font-weight:700;color:${row.isFormer ? 'var(--danger)' : 'var(--accent)'};white-space:nowrap;`, row.roleLabel || row.role);
-              tr.append(nameTd, roleTd);
-
-              (row.months || Array(12).fill(0)).forEach((cnt) => {
-                tr.appendChild(makeEl('td', `padding:9px 4px;color:${cnt > 0 ? 'var(--text-main)' : 'var(--text-muted)'};`, cnt > 0 ? `${cnt}` : '-'));
-              });
-
-              tr.appendChild(makeEl('td', 'padding:9px 8px;font-weight:700;color:var(--success);', `${row.totalCount || 0}건`));
-              tbody.appendChild(tr);
-            });
-            table.appendChild(tbody);
-            tableWrap.appendChild(table);
-            statsContainer.innerHTML = '';
-            statsContainer.appendChild(tableWrap);
-            return;
-          }
-
-          const grid = makeEl('div', 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;');
-          items.forEach((st) => {
-            const card = makeEl('div', 'padding:1.2rem;display:flex;flex-direction:column;gap:4px;');
-            card.className = 'content-card';
-            card.append(
-              makeEl('span', 'font-size:0.72rem;font-weight:700;color:var(--accent);', `MANAGER · ${st.yearMonth}`),
-              makeEl('h4', 'font-size:0.98rem;color:var(--text-main);', `${st.operatorName} (${st.gamertag})`),
-              makeEl('strong', 'font-size:1.25rem;color:var(--success);margin-top:4px;', `처리 완료: ${st.handledCount}건`)
-            );
-            grid.appendChild(card);
-          });
-          statsContainer.innerHTML = '';
-          statsContainer.appendChild(grid);
-        } catch (err) {
-          statsContainer.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
-        }
-      };
-
-      loadStatsBtn.onclick = fetchAndDrawStats;
-      await fetchAndDrawStats();
-    }
-
-    if (isGM) {
-      const archiveSec = makeEl('div', 'margin-bottom:2.2rem;');
-      const toolbar = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;');
-      toolbar.className = 'notice-toolbar';
-      toolbar.appendChild(makeEl('strong', '', '문의 대응 기록지'));
-      const refreshArchBtn = makeEl('button', '', '새로고침');
-      refreshArchBtn.type = 'button';
-      refreshArchBtn.className = 'notice-cat-btn';
-      toolbar.appendChild(refreshArchBtn);
-
-      let selectedArcType = 'ALL';
-      const arcTabsRow = makeEl('div', 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;');
-      const arcTypes = [
-        { k: 'ALL', l: '전체' },
-        { k: 'ETC', l: '기타' },
-        { k: 'RECOVERY', l: '복구' },
-        { k: 'EVENT', l: '이벤트' },
-        { k: 'NOTICE', l: '공지' },
-        { k: 'BUG', l: '버그' },
-        { k: 'CASH', l: '캐시' }
-      ];
-
-      const archListBox = makeEl('div', '');
-      archiveSec.append(toolbar, arcTabsRow, archListBox);
-      contentEl.appendChild(archiveSec);
-
-      let allArchivesCache = [];
-
-      const renderArchiveCards = () => {
-        const filtered = allArchivesCache.filter((a) => selectedArcType === 'ALL' || a.inquiryType === selectedArcType);
-        if (filtered.length === 0) {
-          archListBox.innerHTML = '<div class="empty-state">해당 섹션에 보관된 비공개 기록지가 없습니다.</div>';
-          return;
-        }
-        archListBox.innerHTML = '';
-        filtered.forEach((arc) => {
-          const card = makeEl('div', 'padding:1rem 1.25rem;margin-bottom:10px;cursor:pointer;');
-          card.className = 'content-card';
-
-          const top = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;');
-          top.appendChild(makeEl('span', 'font-size:0.74rem;font-weight:700;color:var(--accent);', `[${arc.archiveNumber}] · ${arc.inquiryTypeLabel}`));
-
-          const right = makeEl('div', 'display:flex;align-items:center;gap:8px;');
-          right.appendChild(makeEl('small', 'font-size:0.72rem;color:var(--text-muted);', `처리자: ${arc.completedByName} · ${new Date(arc.completedAt).toLocaleString('ko-KR')}`));
-
-          if (master && masterOnlyToggleMode) {
-            const delBtn = makeEl('button', 'border:1px solid var(--danger);background:transparent;color:var(--danger);border-radius:6px;padding:2px 8px;font-size:0.72rem;', '영구삭제');
-            delBtn.type = 'button';
-            delBtn.onclick = async (e) => {
-              e.stopPropagation();
-              if (!confirm(`기록지 [${arc.archiveNumber}]를 영구 삭제하시겠습니까?`)) return;
-              try {
-                await apiRequest(`/archives/${encodeURIComponent(arc.archiveNumber)}`, { method: 'DELETE' });
-                await fetchAndDrawArchives();
-              } catch (err) {
-                alert(err.message);
-              }
-            };
-            right.appendChild(delBtn);
-          }
-
-          top.appendChild(right);
-          const titleEl = makeEl('h4', 'font-size:0.95rem;color:var(--text-main);margin-bottom:4px;', `${arc.title} (${arc.authorGamertag})`);
-          const detailBox = makeEl('div', 'margin-top:10px;padding-top:10px;border-top:1px solid var(--card-border);');
-          detailBox.hidden = true;
-
-          const msgs = Array.isArray(arc.messages) ? arc.messages : [];
-          if (msgs.length === 0) {
-            detailBox.appendChild(makeEl('p', 'font-size:0.84rem;color:var(--text-sub);white-space:pre-wrap;', arc.content || ''));
-          } else {
-            msgs.forEach((m) => {
-              const mRow = makeEl('div', 'padding:8px 12px;border-radius:8px;background:var(--surface-elevated);margin-bottom:6px;font-size:0.82rem;');
-              mRow.append(
-                makeEl('strong', 'color:var(--accent);display:block;margin-bottom:2px;', `${m.sender_nickname || m.senderNickname} (${m.sender_role || m.senderRole}) · ${new Date(m.created_at || m.createdAt).toLocaleString('ko-KR')}`),
-                makeEl('div', 'color:var(--text-main);white-space:pre-wrap;', m.message || '')
-              );
-              detailBox.appendChild(mRow);
-            });
-          }
-
-          card.onclick = () => { detailBox.hidden = !detailBox.hidden; };
-          card.append(top, titleEl, makeEl('small', 'font-size:0.72rem;color:var(--accent);', '클릭하여 대응 내역 펼치기/접기'), detailBox);
-          archListBox.appendChild(card);
-        });
-      };
-
-      const drawArcTabs = () => {
-        arcTabsRow.innerHTML = '';
-        arcTypes.forEach((t) => {
-          const btn = makeEl('button', '', t.l);
-          btn.type = 'button';
-          btn.className = `notice-cat-btn ${selectedArcType === t.k ? 'active' : ''}`;
-          btn.onclick = () => {
-            selectedArcType = t.k;
-            drawArcTabs();
-            renderArchiveCards();
-          };
-          arcTabsRow.appendChild(btn);
-        });
-      };
-
-      const fetchAndDrawArchives = async () => {
-        archListBox.innerHTML = '<div class="empty-state">비공개 기록지를 불러오는 중...</div>';
-        try {
-          const res = await apiRequest('/archives', { method: 'GET' });
-          allArchivesCache = Array.isArray(res.archives) ? res.archives : [];
-          drawArcTabs();
-          renderArchiveCards();
-        } catch (err) {
-          archListBox.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
-        }
-      };
-
-      refreshArchBtn.onclick = fetchAndDrawArchives;
-      await fetchAndDrawArchives();
-    }
-
-    if (master && masterOnlyToggleMode) {
-      const auditSec = makeEl('div', '');
-      const toolbar = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;');
-      toolbar.className = 'notice-toolbar';
-      toolbar.appendChild(makeEl('strong', '', '관리자 감사 로그'));
-      const btnWrap = makeEl('div', 'display:flex;gap:8px;');
-      const refBtn = makeEl('button', '', '새로고침');
-      refBtn.type = 'button';
-      refBtn.className = 'notice-cat-btn';
-      const clearBtn = makeEl('button', 'color:var(--danger);border-color:var(--danger);', '전체 삭제');
-      clearBtn.type = 'button';
-      clearBtn.className = 'notice-cat-btn';
-      btnWrap.append(refBtn, clearBtn);
-      toolbar.appendChild(btnWrap);
-
-      const logListContainer = makeEl('div', '');
-      logListContainer.id = 'spaAuditLogListContainer';
-      auditSec.append(toolbar, logListContainer);
-      contentEl.appendChild(auditSec);
-
-      refBtn.onclick = loadSpaAuditLogs;
-      clearBtn.onclick = async () => {
-        if (!confirm('모든 감사 로그를 일괄 영구 삭제하시겠습니까?')) return;
-        try {
-          await apiRequest('/audit-logs', { method: 'DELETE' });
-          await loadSpaAuditLogs();
-        } catch (err) {
-          alert(err.message);
-        }
-      };
-      await loadSpaAuditLogs();
-    }
-  }
-
-  let selectedAuditSection = 'ALL';
-
-  async function loadSpaAuditLogs() {
-    const container = document.getElementById('spaAuditLogListContainer');
-    if (!container) return;
-    container.innerHTML = '<div class="empty-state">감사 로그를 불러오는 중...</div>';
-
-    try {
-      const data = await apiRequest('/audit-logs', { method: 'GET' });
-      const logs = Array.isArray(data.logs) ? data.logs : [];
-
-      const sections = [
-        { k: 'ALL', l: '전체 이력' },
-        { k: 'INQUIRY', l: '문의 등록/담당/완료/삭제' },
-        { k: 'BOARD', l: '공지 · 이벤트 · 지침 작성/수정/삭제' },
-        { k: 'COMMENT', l: '댓글 삭제 · 관리' },
-        { k: 'ROLE', l: '회원 권한 변경' }
-      ];
-
-      const matchSection = (log, secKey) => {
-        if (secKey === 'ALL') return true;
-        const act = String(log.action || '');
-        const tgt = String(log.targetType || '');
-        if (secKey === 'INQUIRY') return tgt.includes('INQUIRY') || act.includes('INQUIRY') || act.includes('ARCHIVE') || act.includes('GM_DIRECT');
-        if (secKey === 'BOARD') return tgt === 'NOTICE' || tgt === 'EVENT' || tgt === 'STAFF_GUIDE' || act.startsWith('NOTICE_') || act.startsWith('EVENT_') || act.startsWith('STAFF_GUIDE_');
-        if (secKey === 'COMMENT') return tgt === 'COMMENT' || act.includes('COMMENT');
-        if (secKey === 'ROLE') return tgt === 'USER' || act.includes('ROLE');
-        return true;
-      };
-
-      container.innerHTML = '';
-      const tabRow = makeEl('div', 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;');
-      sections.forEach((sec) => {
-        const btn = makeEl('button', '', sec.l);
-        btn.type = 'button';
-        btn.className = `notice-cat-btn ${selectedAuditSection === sec.k ? 'active' : ''}`;
-        btn.onclick = () => {
-          selectedAuditSection = sec.k;
-          loadSpaAuditLogs();
-        };
-        tabRow.appendChild(btn);
-      });
-      container.appendChild(tabRow);
-
-      const filtered = logs.filter((l) => matchSection(l, selectedAuditSection));
-      if (filtered.length === 0) {
-        const emptyEl = makeEl('div', '', '해당 섹션에 기록된 감사 로그가 없습니다.');
-        emptyEl.className = 'empty-state';
-        container.appendChild(emptyEl);
-        return;
-      }
-
-      filtered.forEach((log) => {
-        const card = makeEl('div', 'margin-bottom:10px;padding:1rem 1.2rem;cursor:pointer;');
-        card.className = 'content-card';
-
-        const top = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:8px;');
-        top.appendChild(makeEl('span', 'font-size:0.75rem;font-weight:700;color:var(--accent);', `[${log.action}] · 대상: ${log.targetType}`));
-
-        const right = makeEl('div', 'display:flex;align-items:center;gap:10px;');
-        right.appendChild(makeEl('small', 'font-size:0.72rem;color:var(--text-muted);', new Date(log.createdAt).toLocaleString('ko-KR')));
-
-        const delBtn = makeEl('button', 'border:1px solid var(--danger);background:transparent;color:var(--danger);border-radius:6px;padding:2px 8px;font-size:0.72rem;', '삭제');
-        delBtn.type = 'button';
-        delBtn.onclick = async (e) => {
-          e.stopPropagation();
-          if (!confirm('이 감사 로그를 영구 삭제하시겠습니까?')) return;
-          try {
-            await apiRequest(`/audit-logs/${encodeURIComponent(log.id)}`, { method: 'DELETE' });
-            await loadSpaAuditLogs();
-          } catch (err) {
-            alert(err.message);
-          }
-        };
-        right.appendChild(delBtn);
-        top.appendChild(right);
-
-        const summaryEl = makeEl('div', 'font-size:0.86rem;color:var(--text-main);font-weight:600;', `수행자: ${log.actorName} (${log.actorRole}) · ID: ${log.targetId}`);
-        const detailPanel = makeEl('div', 'margin-top:10px;padding-top:10px;border-top:1px solid var(--card-border);');
-        detailPanel.hidden = true;
-        detailPanel.appendChild(makeEl('pre', 'font-size:0.76rem;color:var(--text-sub);background:var(--input-bg);padding:10px 12px;border-radius:8px;overflow-x:auto;white-space:pre-wrap;', JSON.stringify(log.detail, null, 2)));
-
-        card.onclick = () => {
-          detailPanel.hidden = !detailPanel.hidden;
-        };
-
-        card.append(top, summaryEl, makeEl('small', 'font-size:0.72rem;color:var(--accent);', '클릭하여 수정/처리 상세 내용 펼치기'), detailPanel);
-        container.appendChild(card);
-      });
-    } catch (err) {
-      container.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
-    }
-  }
-
-  /* =========================
-     04. NAVER BLOG & CAFE STYLE BOARD (공지 · 이벤트 · 유저소통)
-  ========================= */
-  const richBoardState = {
-    notice: { posts: [], selectedId: null, tab: 'list', searchTag: '', openSections: { GENERAL: true, POLICY: true, PATCH: true } },
-    event: { posts: [], selectedId: null, tab: 'list', searchTag: '', openSections: { INGAME: true, WEB: true, SEASON: true } },
-    community: { posts: [], selectedId: null, tab: 'list', searchTag: '', openSections: { FREE: true, IDEA: true, QUESTION: true } }
-  };
-
-  const RICH_BOARD_META = {
-    notice: {
-      endpoint: '/notices',
-      categories: [
-        { k: 'GENERAL', l: '전체공지' },
-        { k: 'POLICY', l: '서버운영방침' },
-        { k: 'PATCH', l: '패치노트' }
-      ],
-      allowSchedule: true
+  const VALID_VIEWS = new Set([
+    "home",
+    "notices",
+    "events",
+    "community",
+    "support",
+    "guide",
+    "staff-guide",
+    "admin"
+  ]);
+
+  const BOARD_META = {
+    notices: {
+      endpoint: "/api/notices",
+      rootId: "spaNoticeRoot",
+      label: "공지사항",
+      staffOnly: true,
+      categories: { GENERAL: "전체공지", POLICY: "서버운영방침", PATCH: "패치노트" }
     },
-    event: {
-      endpoint: '/events',
-      categories: [
-        { k: 'INGAME', l: '인게임이벤트' },
-        { k: 'WEB', l: '홈페이지이벤트' },
-        { k: 'SEASON', l: '시즌이벤트' }
-      ],
-      allowSchedule: true
+    events: {
+      endpoint: "/api/events",
+      rootId: "spaEventRoot",
+      label: "이벤트",
+      staffOnly: true,
+      categories: { INGAME: "인게임이벤트", WEB: "홈페이지이벤트", SEASON: "시즌이벤트" }
     },
     community: {
-      endpoint: '/community',
-      categories: [
-        { k: 'FREE', l: '자유게시판' },
-        { k: 'IDEA', l: '아이디어 게시판' },
-        { k: 'QUESTION', l: '질문 · 팁' }
-      ],
-      allowSchedule: false
+      endpoint: "/api/community",
+      rootId: "spaCommunityRoot",
+      label: "유저소통",
+      staffOnly: false,
+      categories: { FREE: "자유게시판", IDEA: "아이디어게시판", QUESTION: "질문·팁" }
     }
   };
 
-  async function renderRichCafeBoard(boardType, rootId) {
-    const root = document.getElementById(rootId);
-    if (!root) return;
-    const user = getUserSafe();
-    const staff = isStaffSafe(user);
-    const meta = RICH_BOARD_META[boardType];
-    const state = richBoardState[boardType];
-    const canWrite = boardType === 'community' ? Boolean(user) : staff;
+  const INQUIRY_TYPE_LABELS = {
+    ETC: "기타",
+    RECOVERY: "복구",
+    EVENT: "이벤트",
+    NOTICE: "공지",
+    BUG: "버그",
+    CASH: "캐시"
+  };
 
-    root.innerHTML = '';
+  const state = {
+    currentView: "home",
+    user: null,
+    activeBoardTag: {
+      notices: "",
+      events: "",
+      community: ""
+    },
+    selectedInquiryId: null,
+    chatTimer: null
+  };
 
-    const topBar = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:1.5rem;padding:12px 16px;border-radius:12px;background:var(--surface-elevated);border:1px solid var(--card-border);');
-    const leftTabs = makeEl('div', 'display:flex;gap:8px;');
-    const viewBtn = makeEl('button', '', '글목록');
-    viewBtn.type = 'button';
-    viewBtn.className = `notice-cat-btn ${state.tab === 'list' ? 'active' : ''}`;
-    viewBtn.onclick = () => { state.tab = 'list'; renderRichCafeBoard(boardType, rootId); };
-    leftTabs.appendChild(viewBtn);
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
 
-    if (canWrite) {
-      const writeBtn = makeEl('button', '', '글작성');
-      writeBtn.type = 'button';
-      writeBtn.className = `notice-cat-btn ${state.tab === 'write' ? 'active' : ''}`;
-      writeBtn.onclick = () => { state.tab = 'write'; renderRichCafeBoard(boardType, rootId); };
-      leftTabs.appendChild(writeBtn);
-    }
-    topBar.appendChild(leftTabs);
+  function formatDate(isoStr) {
+    if (!isoStr) return "-";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return String(isoStr);
+    return d.toLocaleString("ko-KR", {
+      timeZone: "Asia/Seoul",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  }
 
-    const searchWrap = makeEl('form', 'display:flex;align-items:center;gap:6px;');
-    const tagInput = makeEl('input', 'padding:7px 12px;border-radius:999px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);font-size:0.82rem;width:200px;');
-    tagInput.type = 'text';
-    tagInput.placeholder = '#해시태그 검색 (최신순)';
-    tagInput.value = state.searchTag;
-    const tagSearchBtn = makeEl('button', '', '검색');
-    tagSearchBtn.type = 'submit';
-    tagSearchBtn.className = 'notice-cat-btn';
-    searchWrap.append(tagInput, tagSearchBtn);
-    if (state.searchTag) {
-      const resetTagBtn = makeEl('button', '', '초기화');
-      resetTagBtn.type = 'button';
-      resetTagBtn.className = 'notice-cat-btn';
-      resetTagBtn.onclick = () => { state.searchTag = ''; renderRichCafeBoard(boardType, rootId); };
-      searchWrap.appendChild(resetTagBtn);
-    }
-    searchWrap.onsubmit = (e) => {
-      e.preventDefault();
-      state.searchTag = tagInput.value.trim().replace(/^#+/, '');
-      state.tab = 'list';
-      renderRichCafeBoard(boardType, rootId);
+  async function apiFetch(url, options = {}) {
+    const fetchOptions = {
+      credentials: "same-origin",
+      ...options,
+      headers: {
+        ...(options.headers || {})
+      }
     };
-    topBar.appendChild(searchWrap);
-    root.appendChild(topBar);
-
-    if (state.tab === 'write' && canWrite) {
-      renderRichBlogEditor(root, boardType, rootId, null);
-      return;
+    if (
+      fetchOptions.body &&
+      typeof fetchOptions.body === "object" &&
+      !(fetchOptions.body instanceof FormData)
+    ) {
+      fetchOptions.headers["Content-Type"] = "application/json";
+      fetchOptions.body = JSON.stringify(fetchOptions.body);
     }
+    const res = await fetch(url, fetchOptions);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      throw new Error(data.error || `요청 실패 (${res.status})`);
+    }
+    return data;
+  }
 
-    const layout = makeEl('div', 'display:grid;grid-template-columns:280px 1fr;gap:22px;align-items:start;');
-    if (window.innerWidth < 820) layout.style.gridTemplateColumns = '1fr';
+  function isGMUser(user) {
+    if (!user) return false;
+    return Boolean(user.isMasterGM || String(user.role || "").toUpperCase() === "GM");
+  }
 
-    const sidebar = makeEl('aside', 'position:sticky;top:90px;padding:14px;border-radius:14px;background:var(--surface-elevated);border:1px solid var(--card-border);display:flex;flex-direction:column;gap:10px;');
-    sidebar.id = `${boardType}SidebarBox`;
-    sidebar.innerHTML = '<div class="empty-state">목록 불러오는 중...</div>';
+  function isManagerUser(user) {
+    return Boolean(user && String(user.role || "").toUpperCase() === "MANAGER");
+  }
 
-    const articleViewer = makeEl('article', 'padding:2rem;border-radius:16px;background:var(--card-bg);border:1px solid var(--card-border);min-height:420px;');
-    articleViewer.id = `${boardType}ArticleBox`;
-    articleViewer.innerHTML = '<div class="empty-state">좌측 목록에서 게시글을 선택해 주세요.</div>';
+  function isStaff(user) {
+    return isGMUser(user) || isManagerUser(user);
+  }
 
-    layout.append(sidebar, articleViewer);
-    root.appendChild(layout);
+  function canAccessGuide(user) {
+    if (!user) return false;
+    const r = String(user.role || "").toUpperCase();
+    return isGMUser(user) || r === "MANAGER" || r === "GUIDE";
+  }
 
+  async function refreshCurrentUser() {
     try {
-      const query = state.searchTag ? `${meta.endpoint}?tag=${encodeURIComponent(state.searchTag)}` : meta.endpoint;
-      const data = await apiRequest(query, { method: 'GET' });
-      state.posts = Array.isArray(data.posts) ? data.posts : [];
-      drawCafeSidebarAccordion(boardType, rootId);
+      const data = await apiFetch("/api/me");
+      state.user = data.loggedIn ? data.user : null;
+    } catch {
+      state.user = null;
+    }
+    applyRoleVisibility();
+    return state.user;
+  }
 
-      const targetId = state.selectedId && state.posts.some((p) => p.id === state.selectedId)
-        ? state.selectedId
-        : (state.posts[0]?.id || null);
+  function applyRoleVisibility() {
+    const user = state.user;
+    const guideAllowed = canAccessGuide(user);
+    const staffAllowed = isStaff(user);
+    const gmAllowed = isGMUser(user);
 
-      if (targetId) {
-        await drawBlogArticleViewer(boardType, rootId, targetId);
-      } else {
-        articleViewer.innerHTML = `<div class="empty-state">${state.searchTag ? `#${escapeHtml(state.searchTag)} 태그가 달린 게시글이 없습니다.` : '등록된 게시글이 없습니다.'}</div>`;
-      }
-    } catch (err) {
-      sidebar.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+    const navGuide = document.getElementById("navGuideMenu");
+    const navAdmin = document.getElementById("navAdminMenu");
+    if (navGuide) navGuide.hidden = !guideAllowed;
+    if (navAdmin) navAdmin.hidden = !gmAllowed;
+
+    const staffSection = document.getElementById("staffQuickMenuSection");
+    const archiveLink = document.getElementById("openArchiveLinkBtn");
+    const statsLink = document.getElementById("openStatsLinkBtn");
+
+    if (staffSection) staffSection.hidden = !staffAllowed;
+    if (archiveLink) archiveLink.hidden = !gmAllowed;
+    if (statsLink) statsLink.hidden = !(gmAllowed || user?.canViewStats);
+  }
+
+  function stopChatPolling() {
+    if (state.chatTimer) {
+      clearInterval(state.chatTimer);
+      state.chatTimer = null;
     }
   }
 
-  function renderRichBlogEditor(root, boardType, rootId, editPost) {
-    const meta = RICH_BOARD_META[boardType];
-    const state = richBoardState[boardType];
-
-    const form = makeEl('form', 'padding:1.75rem;border-radius:16px;background:var(--surface-elevated);border:1px solid var(--card-border);display:flex;flex-direction:column;gap:12px;');
-    form.appendChild(makeEl('strong', 'font-size:1.05rem;color:var(--accent);', editPost ? '글 수정' : '새 글 작성'));
-
-    const topFields = makeEl('div', 'display:flex;gap:10px;flex-wrap:wrap;');
-    const catSelect = makeEl('select', 'padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);');
-    meta.categories.forEach((c) => {
-      const opt = makeEl('option', '', c.l);
-      opt.value = c.k;
-      if (editPost && editPost.category === c.k) opt.selected = true;
-      catSelect.appendChild(opt);
-    });
-
-    const titleInput = makeEl('input', 'flex:1;min-width:220px;padding:10px 14px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);font-size:0.95rem;font-weight:600;');
-    titleInput.type = 'text';
-    titleInput.placeholder = '제목을 입력하세요';
-    titleInput.required = true;
-    if (editPost) titleInput.value = editPost.title;
-    topFields.append(catSelect, titleInput);
-    form.appendChild(topFields);
-
-    const toolbar = makeEl('div', 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 10px;border-radius:10px;background:var(--input-bg);border:1px solid var(--card-border);');
-
-    const sizeSel = makeEl('select', 'padding:4px 8px;border-radius:6px;border:1px solid var(--card-border);background:var(--surface);color:var(--text-main);font-size:0.78rem;');
-    [['3', '기본 크기'], ['2', '작게'], ['4', '조금 크게'], ['5', '크게'], ['6', '제목 크기']].forEach(([v, l]) => {
-      const o = makeEl('option', '', l);
-      o.value = v;
-      sizeSel.appendChild(o);
-    });
-    sizeSel.onchange = () => { document.execCommand('fontSize', false, sizeSel.value); editorDiv.focus(); };
-
-    const colorInput = makeEl('input', 'width:30px;height:28px;border:0;background:transparent;cursor:pointer;');
-    colorInput.type = 'color';
-    colorInput.title = '글자 색상';
-    colorInput.value = '#D8B4FE';
-    colorInput.oninput = () => { document.execCommand('foreColor', false, colorInput.value); editorDiv.focus(); };
-
-    const makeToolBtn = (label, title, cmd) => {
-      const b = makeEl('button', 'padding:4px 9px;border-radius:6px;border:1px solid var(--card-border);background:var(--surface);color:var(--text-main);font-size:0.78rem;', label);
-      b.type = 'button';
-      b.title = title;
-      b.onclick = () => { document.execCommand(cmd, false, null); editorDiv.focus(); };
-      return b;
-    };
-
-    const imgFileInput = makeEl('input', 'display:none;');
-    imgFileInput.type = 'file';
-    imgFileInput.accept = 'image/*';
-    const imgBtn = makeEl('button', 'padding:4px 10px;border-radius:6px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-size:0.78rem;font-weight:700;', '사진첨부');
-    imgBtn.type = 'button';
-    imgBtn.onclick = () => imgFileInput.click();
-
-    imgFileInput.onchange = async (e) => {
-      const file = e.target.files ? e.target.files[0] : null;
-      imgFileInput.value = '';
-      if (!file) return;
-      try {
-        const fd = new FormData();
-        fd.append('file', file);
-        const res = await fetch('/api/upload/inquiry-image', { method: 'POST', body: fd });
-        const data = await res.json();
-        if (res.ok && data.url) {
-          editorDiv.focus();
-          document.execCommand('insertHTML', false, `<div style="margin:12px 0;"><img src="${escapeHtml(data.url)}" style="max-width:100%;border-radius:10px;" /></div>`);
-        } else {
-          alert(data.error || '이미지 업로드 실패');
-        }
-      } catch (err) {
-        alert(err.message || '이미지 업로드 중 오류가 발생했습니다.');
-      }
-    };
-
-    toolbar.append(
-      sizeSel,
-      colorInput,
-      makeToolBtn('B', '굵게', 'bold'),
-      makeToolBtn('I', '기울임', 'italic'),
-      makeToolBtn('U', '밑줄', 'underline'),
-      makeToolBtn('왼쪽정렬', '왼쪽 정렬', 'justifyLeft'),
-      makeToolBtn('가운데정렬', '가운데 정렬', 'justifyCenter'),
-      makeToolBtn('오른쪽정렬', '오른쪽 정렬', 'justifyRight'),
-      imgFileInput,
-      imgBtn
-    );
-    form.appendChild(toolbar);
-
-    const editorDiv = makeEl('div', 'min-height:260px;padding:16px;border-radius:10px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);font-size:0.95rem;line-height:1.8;outline:none;overflow-y:auto;');
-    editorDiv.contentEditable = 'true';
-    if (editPost) editorDiv.innerHTML = editPost.content;
-    form.appendChild(editorDiv);
-
-    const tagField = makeEl('input', 'padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);font-size:0.84rem;');
-    tagField.type = 'text';
-    tagField.placeholder = '해시태그 입력 (예: #패치노트 #농사팁 #이벤트 — 띄어쓰기나 쉼표로 구분)';
-    if (editPost && Array.isArray(editPost.hashtags)) {
-      tagField.value = editPost.hashtags.map((t) => `#${t}`).join(' ');
-    }
-    form.appendChild(tagField);
-
-    let sendMode = 'NOW';
-    let schedInput = null;
-    if (!editPost && meta.allowSchedule) {
-      const sendBox = makeEl('div', 'display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;border-radius:8px;background:var(--input-bg);border:1px solid var(--card-border);');
-      const nowBtn = makeEl('button', '', '저장');
-      nowBtn.type = 'button';
-      nowBtn.className = 'notice-cat-btn active';
-
-      const schedBtn = makeEl('button', '', '예약전송');
-      schedBtn.type = 'button';
-      schedBtn.className = 'notice-cat-btn';
-
-      schedInput = makeEl('input', 'padding:6px 10px;border-radius:6px;border:1px solid var(--card-border);background:var(--surface);color:var(--text-main);font-size:0.82rem;');
-      schedInput.type = 'datetime-local';
-      schedInput.hidden = true;
-
-      nowBtn.onclick = () => {
-        sendMode = 'NOW';
-        schedInput.hidden = true;
-        nowBtn.classList.add('active');
-        schedBtn.classList.remove('active');
-      };
-      schedBtn.onclick = () => {
-        sendMode = 'SCHEDULE';
-        schedInput.hidden = false;
-        schedBtn.classList.add('active');
-        nowBtn.classList.remove('active');
-      };
-
-      sendBox.append(nowBtn, schedBtn, schedInput);
-      form.appendChild(sendBox);
-    }
-
-    const bottomBtns = makeEl('div', 'display:flex;gap:10px;');
-    const submitBtn = makeEl('button', 'flex:1;', editPost ? '수정 완료' : '게시글 등록');
-    submitBtn.type = 'submit';
-    submitBtn.className = 'submit-button';
-
-    const cancelBtn = makeEl('button', '', '취소');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'header-button';
-    cancelBtn.onclick = () => { state.tab = 'list'; renderRichCafeBoard(boardType, rootId); };
-
-    bottomBtns.append(submitBtn, cancelBtn);
-    form.appendChild(bottomBtns);
-
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      let scheduledAt = '';
-      if (sendMode === 'SCHEDULE' && schedInput) {
-        if (!schedInput.value) {
-          alert('예약발송 날짜와 시간을 선택해 주세요.');
-          return;
-        }
-        scheduledAt = new Date(schedInput.value).toISOString();
-      }
-
-      try {
-        const res = await apiRequest(editPost ? `${meta.endpoint}/${encodeURIComponent(editPost.id)}` : meta.endpoint, {
-          method: editPost ? 'PUT' : 'POST',
-          body: JSON.stringify({
-            category: catSelect.value,
-            title: titleInput.value.trim(),
-            content: editorDiv.innerHTML.trim(),
-            hashtags: tagField.value,
-            sendMode,
-            scheduledAt
-          })
-        });
-        alert(res.message || '저장되었습니다.');
-        state.tab = 'list';
-        state.selectedId = res.post?.id || editPost?.id || null;
-        await renderRichCafeBoard(boardType, rootId);
-      } catch (err) {
-        alert(err.message);
-      }
-    };
-
-    root.appendChild(form);
+  function getViewFromHash() {
+    const raw = (window.location.hash || "#home").replace(/^#/, "").trim().toLowerCase();
+    return VALID_VIEWS.has(raw) ? raw : "home";
   }
 
-  function drawCafeSidebarAccordion(boardType, rootId) {
-    const sidebar = document.getElementById(`${boardType}SidebarBox`);
-    if (!sidebar) return;
-    const meta = RICH_BOARD_META[boardType];
-    const state = richBoardState[boardType];
+  async function navigateTo(viewName, updateHash = true) {
+    const targetView = VALID_VIEWS.has(viewName) ? viewName : "home";
+    state.currentView = targetView;
+    stopChatPolling();
 
-    sidebar.innerHTML = '';
-    sidebar.appendChild(makeEl('strong', 'font-size:0.84rem;color:var(--accent);padding:4px 6px;', state.searchTag ? `#${state.searchTag} 검색 결과` : '게시글 목차'));
-
-    meta.categories.forEach((cat) => {
-      const catPosts = state.posts.filter((p) => p.category === cat.k);
-      const isOpen = Boolean(state.openSections[cat.k]);
-
-      const secBox = makeEl('div', 'border:1px solid var(--card-border);border-radius:10px;overflow:hidden;background:var(--card-bg);');
-      const headerBtn = makeEl('button', 'width:100%;padding:10px 12px;border:0;background:var(--surface);color:var(--text-main);font-size:0.84rem;font-weight:700;display:flex;justify-content:space-between;align-items:center;', '');
-      headerBtn.type = 'button';
-      headerBtn.innerHTML = `<span>${escapeHtml(cat.l)} (${catPosts.length})</span><span>${isOpen ? '▾' : '▸'}</span>`;
-      headerBtn.onclick = () => {
-        state.openSections[cat.k] = !isOpen;
-        drawCafeSidebarAccordion(boardType, rootId);
-      };
-      secBox.appendChild(headerBtn);
-
-      if (isOpen) {
-        const listDiv = makeEl('div', 'padding:6px;display:flex;flex-direction:column;gap:4px;');
-        if (catPosts.length === 0) {
-          listDiv.appendChild(makeEl('small', 'padding:6px 8px;color:var(--text-muted);font-size:0.76rem;', '등록된 글 없음'));
-        } else {
-          catPosts.forEach((p) => {
-            const itemBtn = makeEl('button', `text-align:left;padding:7px 9px;border-radius:6px;border:0;font-size:0.8rem;cursor:pointer;background:${p.id === state.selectedId ? 'var(--accent-strong)' : 'transparent'};color:${p.id === state.selectedId ? '#FFFFFF' : 'var(--text-sub)'};`, `${p.isScheduled ? '[예약] ' : ''}${p.title}`);
-            itemBtn.type = 'button';
-            itemBtn.onclick = () => drawBlogArticleViewer(boardType, rootId, p.id);
-            listDiv.appendChild(itemBtn);
-          });
-        }
-        secBox.appendChild(listDiv);
+    if (updateHash) {
+      const nextHash = `#${targetView}`;
+      if (window.location.hash !== nextHash) {
+        history.pushState({ view: targetView }, "", nextHash);
       }
+    }
 
-      sidebar.appendChild(secBox);
+    document.querySelectorAll("[id^='view-']").forEach((el) => {
+      const idView = el.id.replace(/^view-/, "");
+      el.hidden = idView !== targetView;
     });
-  }
 
-  async function drawBlogArticleViewer(boardType, rootId, postId) {
-    const state = richBoardState[boardType];
-    const meta = RICH_BOARD_META[boardType];
-    state.selectedId = postId;
-    drawCafeSidebarAccordion(boardType, rootId);
+    document.querySelectorAll(".main-nav a[data-spa-view]").forEach((link) => {
+      const isActive = link.getAttribute("data-spa-view") === targetView;
+      link.classList.toggle("active", isActive);
+    });
 
-    const post = state.posts.find((p) => p.id === postId);
-    const box = document.getElementById(`${boardType}ArticleBox`);
-    if (!post || !box) return;
+    const mainNav = document.getElementById("mainNav");
+    const menuToggle = document.getElementById("menuToggle");
+    if (mainNav && mainNav.classList.contains("open")) {
+      mainNav.classList.remove("open");
+      if (menuToggle) menuToggle.setAttribute("aria-expanded", "false");
+    }
 
-    const user = getUserSafe();
-    const canManage = isStaffSafe(user) || (user && post.authorId === user.id);
-    box.innerHTML = '<div class="empty-state">게시글을 불러오는 중...</div>';
+    window.scrollTo({ top: 0, behavior: "smooth" });
 
-    try {
-      const cData = await apiRequest(`${meta.endpoint}/${encodeURIComponent(postId)}/comments`, { method: 'GET' });
-      const comments = Array.isArray(cData.comments) ? cData.comments : [];
-      box.innerHTML = '';
+    await refreshCurrentUser();
 
-      const header = makeEl('div', 'padding-bottom:16px;margin-bottom:20px;border-bottom:1px solid var(--card-border);');
-      const topRow = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;');
-      topRow.appendChild(makeEl('span', 'font-size:0.8rem;font-weight:700;color:var(--accent);', `[${post.categoryLabel}] ${post.isScheduled ? '· 예약발송 대기중' : ''}`));
-
-      if (canManage) {
-        const btns = makeEl('div', 'display:flex;gap:8px;');
-        const editBtn = makeEl('button', '', '수정');
-        editBtn.type = 'button';
-        editBtn.className = 'notice-cat-btn';
-        editBtn.onclick = () => {
-          const root = document.getElementById(rootId);
-          if (!root) return;
-          root.innerHTML = '';
-          renderRichBlogEditor(root, boardType, rootId, post);
-        };
-        const delBtn = makeEl('button', 'border-color:var(--danger);color:var(--danger);', '삭제');
-        delBtn.type = 'button';
-        delBtn.className = 'notice-cat-btn';
-        delBtn.onclick = async () => {
-          if (!confirm('이 게시글을 삭제하시겠습니까?')) return;
-          try {
-            await apiRequest(`${meta.endpoint}/${encodeURIComponent(post.id)}`, { method: 'DELETE' });
-            state.selectedId = null;
-            await renderRichCafeBoard(boardType, rootId);
-          } catch (err) {
-            alert(err.message);
-          }
-        };
-        btns.append(editBtn, delBtn);
-        topRow.appendChild(btns);
-      }
-
-      header.append(
-        topRow,
-        makeEl('h2', 'font-size:1.45rem;color:var(--text-main);margin-bottom:6px;line-height:1.4;', post.title),
-        makeEl('small', 'font-size:0.78rem;color:var(--text-muted);', `작성자: ${post.authorName} · 게시일: ${new Date(post.publishedAt).toLocaleString('ko-KR')}`)
-      );
-      box.appendChild(header);
-
-      const bodyDiv = makeEl('div', 'font-size:0.96rem;color:var(--text-main);line-height:1.85;min-height:180px;margin-bottom:1.8rem;word-break:break-word;');
-      bodyDiv.innerHTML = post.content;
-      box.appendChild(bodyDiv);
-
-      if (Array.isArray(post.hashtags) && post.hashtags.length > 0) {
-        const tagRow = makeEl('div', 'display:flex;flex-wrap:wrap;gap:8px;margin-bottom:1.8rem;');
-        post.hashtags.forEach((tag) => {
-          const chip = makeEl('button', 'padding:4px 12px;border-radius:999px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-size:0.78rem;cursor:pointer;', `#${tag}`);
-          chip.type = 'button';
-          chip.onclick = () => {
-            state.searchTag = tag;
-            renderRichCafeBoard(boardType, rootId);
-          };
-          tagRow.appendChild(chip);
-        });
-        box.appendChild(tagRow);
-      }
-
-      if (boardType === 'notice' && user) {
-        const roleUpper = (user.role || '').toUpperCase();
-        const isGMUser = roleUpper === 'GM' || isMasterSafe(user);
-
-        const readBox = makeEl('div', 'padding:14px 16px;margin-bottom:1.8rem;border-radius:12px;background:var(--surface-elevated);border:1px solid var(--card-border);display:flex;flex-direction:column;gap:10px;');
-        const readTop = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;');
-
-        if (isGMUser) {
-          const readers = Array.isArray(post.readers) ? post.readers : [];
-          readTop.appendChild(makeEl('strong', 'font-size:0.82rem;color:var(--accent);', `공지 확인 완료 인원 (GM 전용 열람): 총 ${readers.length}명`));
-        } else {
-          readTop.appendChild(makeEl('span', 'font-size:0.82rem;color:var(--text-sub);', '공지사항 내용을 모두 확인하셨다면 아래 확인 버튼을 눌러주세요.'));
-        }
-
-        const checkBtn = makeEl('button', 'padding:6px 16px;border-radius:999px;font-size:0.78rem;font-weight:700;', post.hasReadByMe ? '공지 읽음 확인됨' : '공지사항을 모두 읽었습니다 (확인 체크)');
-        checkBtn.type = 'button';
-        checkBtn.className = post.hasReadByMe ? 'notice-cat-btn active' : 'submit-button';
-        checkBtn.style.marginTop = '0';
-        checkBtn.onclick = async () => {
-          try {
-            await apiRequest(`/notices/${encodeURIComponent(post.id)}/read`, { method: 'POST' });
-            await renderRichCafeBoard(boardType, rootId);
-          } catch (err) {
-            alert(err.message);
-          }
-        };
-        readTop.appendChild(checkBtn);
-        readBox.appendChild(readTop);
-
-        if (isGMUser) {
-          const readers = Array.isArray(post.readers) ? post.readers : [];
-          if (readers.length > 0) {
-            const listWrap = makeEl('div', 'display:flex;flex-wrap:wrap;gap:6px;padding-top:8px;border-top:1px solid var(--card-border);');
-            readers.forEach((rd) => {
-              const tStr = new Date(rd.readAt).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-              const badge = makeEl('span', 'padding:3px 10px;border-radius:999px;font-size:0.74rem;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);', `${rd.nickname}(${rd.gamertag}) [${rd.role}] · ${tStr}`);
-              listWrap.appendChild(badge);
-            });
-            readBox.appendChild(listWrap);
-          } else {
-            readBox.appendChild(makeEl('small', 'font-size:0.75rem;color:var(--text-muted);', '아직 확인 버튼을 누른 인원이 없습니다.'));
-          }
-        }
-
-        box.appendChild(readBox);
-      }
-
-      const commentSec = makeEl('div', 'padding-top:1.2rem;border-top:1px solid var(--card-border);');
-      commentSec.appendChild(makeEl('h4', 'font-size:0.9rem;color:var(--accent);margin-bottom:12px;', `댓글 (${comments.length})`));
-
-      comments.forEach((c) => {
-        const cCard = makeEl('div', 'padding:10px 14px;border-radius:10px;background:var(--surface-elevated);border:1px solid var(--card-border);margin-bottom:8px;');
-        const cTop = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;font-size:0.78rem;margin-bottom:4px;');
-        cTop.appendChild(makeEl('strong', 'color:var(--accent);', `${c.authorNickname} (${c.authorRole})`));
-        const cRight = makeEl('div', 'display:flex;align-items:center;gap:8px;');
-        cRight.appendChild(makeEl('span', 'color:var(--text-muted);', new Date(c.createdAt).toLocaleString('ko-KR')));
-        if (c.canDelete) {
-          const cDel = makeEl('button', 'border:0;background:transparent;color:var(--danger);font-size:0.75rem;', '삭제');
-          cDel.type = 'button';
-          cDel.onclick = async () => {
-            if (!confirm('댓글을 삭제하시겠습니까?')) return;
-            try {
-              await apiRequest(`${meta.endpoint}/${encodeURIComponent(post.id)}/comments/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
-              await drawBlogArticleViewer(boardType, rootId, post.id);
-            } catch (err) {
-              alert(err.message);
-            }
-          };
-          cRight.appendChild(cDel);
-        }
-        cTop.appendChild(cRight);
-        cCard.append(cTop, makeEl('div', 'font-size:0.86rem;color:var(--text-main);white-space:pre-wrap;', c.content));
-        commentSec.appendChild(cCard);
-      });
-
-      if (user) {
-        const cForm = makeEl('form', 'display:flex;gap:8px;margin-top:10px;');
-        const cInput = makeEl('input', 'flex:1;padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);font-size:0.85rem;');
-        cInput.type = 'text';
-        cInput.placeholder = '댓글을 입력하세요...';
-        cInput.required = true;
-        const cSubmit = makeEl('button', 'margin-top:0;padding:0 18px;font-size:0.82rem;', '등록');
-        cSubmit.type = 'submit';
-        cSubmit.className = 'submit-button';
-        cForm.append(cInput, cSubmit);
-        cForm.onsubmit = async (e) => {
-          e.preventDefault();
-          if (!cInput.value.trim()) return;
-          try {
-            await apiRequest(`${meta.endpoint}/${encodeURIComponent(post.id)}/comments`, {
-              method: 'POST',
-              body: JSON.stringify({ content: cInput.value.trim() })
-            });
-            await drawBlogArticleViewer(boardType, rootId, post.id);
-          } catch (err) {
-            alert(err.message);
-          }
-        };
-        commentSec.appendChild(cForm);
-      }
-
-      box.appendChild(commentSec);
-    } catch (err) {
-      box.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+    if (targetView === "home") {
+      await renderHomeNotices();
+    } else if (targetView === "notices" || targetView === "events" || targetView === "community") {
+      await renderBoard(targetView);
+    } else if (targetView === "support") {
+      await renderSupportView();
+    } else if (targetView === "staff-guide") {
+      await renderStaffGuideView();
+    } else if (targetView === "admin") {
+      await renderAdminView();
     }
   }
 
   /* =========================
-     05. CUSTOMER SUPPORT (문의 등록 + 카톡 팝업 연동)
+     HOME NOTICES PREVIEW
   ========================= */
-  let spaSupportInquiries = [];
-  let spaSupportSelectedId = null;
-  let spaNewAttachUrls = [];
 
-  async function renderSpaSupport(rootId) {
-    const root = document.getElementById(rootId);
-    const subEl = document.getElementById('spaSupportSubtitle');
-    if (!root) return;
-    const user = getUserSafe();
-    if (!user) {
-      if (subEl) subEl.textContent = '고객센터 이용을 위해 로그인이 필요합니다.';
-      root.innerHTML = '<div class="empty-state">우측 상단 LOGIN 버튼으로 로그인한 뒤 문의를 작성하고 상담할 수 있습니다.</div>';
-      return;
-    }
-    if (subEl) subEl.textContent = `${user.nickname} (${user.username}) · 등급: ${user.roleName}`;
-    root.innerHTML = '';
+  async function renderHomeNotices() {
+    const container = document.getElementById("homeNoticePreviewList");
+    if (!container) return;
 
-    const tabRow = makeEl('div', 'display:flex;justify-content:center;gap:10px;margin-bottom:1.5rem;flex-wrap:wrap;');
-    const listBtn = makeEl('button', '', '문의 목록 및 상담');
-    listBtn.type = 'button';
-    listBtn.className = 'notice-cat-btn active';
-    const writeBtn = makeEl('button', '', '+ 새 문의 작성');
-    writeBtn.type = 'button';
-    writeBtn.className = 'notice-cat-btn';
-    tabRow.append(listBtn, writeBtn);
-    root.appendChild(tabRow);
-
-    const listPanel = makeEl('div', '');
-    const listBox = makeEl('div', '');
-    listBox.id = 'spaSupListBox';
-    listBox.innerHTML = '<div class="empty-state">문의 목록을 불러오는 중...</div>';
-    listPanel.appendChild(listBox);
-    root.appendChild(listPanel);
-
-    const writePanel = makeEl('div', '');
-    writePanel.hidden = true;
-    const form = makeEl('form', '');
-    form.className = 'notice-write-box';
-    const typeSelect = makeEl('select', '');
-    [['ETC', '기타'], ['RECOVERY', '복구'], ['EVENT', '이벤트'], ['NOTICE', '공지'], ['BUG', '버그'], ['CASH', '캐시']].forEach(([v, l]) => {
-      const opt = makeEl('option', '', l);
-      opt.value = v;
-      typeSelect.appendChild(opt);
-    });
-    const contentArea = makeEl('textarea', '');
-    contentArea.rows = 7;
-    contentArea.placeholder = '문의하실 내용을 자세히 적어주세요.';
-    contentArea.required = true;
-
-    const attachRow = makeEl('div', 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;');
-    const fileInput = makeEl('input', 'display:none;');
-    fileInput.type = 'file';
-    fileInput.accept = 'image/*';
-    fileInput.multiple = true;
-    const selectFileBtn = makeEl('button', '', '+ 이미지 첨부 (R2)');
-    selectFileBtn.type = 'button';
-    selectFileBtn.className = 'notice-cat-btn';
-    selectFileBtn.onclick = () => fileInput.click();
-    const uploadStatus = makeEl('span', 'font-size:0.76rem;color:var(--text-muted);', '');
-
-    fileInput.onchange = async (e) => {
-      const files = e.target.files ? Array.from(e.target.files) : [];
-      fileInput.value = '';
-      for (const file of files) {
-        uploadStatus.textContent = `'${file.name}' 업로드 중...`;
-        try {
-          const fd = new FormData();
-          fd.append('file', file);
-          const upRes = await fetch('/api/upload/inquiry-image', { method: 'POST', body: fd });
-          const upData = await upRes.json();
-          if (upRes.ok && upData.url) spaNewAttachUrls.push(upData.url);
-          else alert(upData.error || '이미지 업로드 실패');
-        } catch (err) {
-          alert(err.message || '이미지 업로드 오류');
-        }
+    try {
+      const data = await apiFetch("/api/notices");
+      const posts = (data.posts || []).slice(0, 3);
+      if (posts.length === 0) {
+        container.innerHTML = `<div class="empty-state">등록된 공지사항이 없습니다.</div>`;
+        return;
       }
-      uploadStatus.textContent = spaNewAttachUrls.length > 0 ? `${spaNewAttachUrls.length}장 첨부됨` : '';
-    };
-    attachRow.append(fileInput, selectFileBtn, uploadStatus);
 
-    const submitBtn = makeEl('button', '', '문의 등록하기');
-    submitBtn.type = 'submit';
-    submitBtn.className = 'submit-button';
-    form.append(makeEl('strong', '', '새 문의 작성 (사진 첨부 가능)'), typeSelect, contentArea, attachRow, submitBtn);
+      container.innerHTML = posts
+        .map((p) => {
+          const plainText = String(p.content || "").replace(/<[^>]+>/g, " ").trim();
+          const preview = plainText.length > 90 ? `${plainText.slice(0, 90)}...` : plainText;
+          return `
+            <article class="content-card clickable-card" onclick="window.spaNavigate('notices')" role="button" tabindex="0">
+              <span>${escapeHtml(p.categoryLabel || p.category)} · ${escapeHtml(formatDate(p.publishedAt || p.createdAt))}</span>
+              <h3>${escapeHtml(p.title)}</h3>
+              <p>${escapeHtml(preview || "상세 내용을 확인하세요.")}</p>
+              <span class="card-more-hint">공지사항 보기 →</span>
+            </article>
+          `;
+        })
+        .join("");
+    } catch {
+      container.innerHTML = `<div class="empty-state">공지사항을 불러오지 못했습니다.</div>`;
+    }
+  }
 
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      if (!contentArea.value.trim()) return;
-      try {
-        const res = await apiRequest('/inquiries', {
-          method: 'POST',
-          body: JSON.stringify({
-            inquiryType: typeSelect.value,
-            content: contentArea.value.trim(),
-            attachments: spaNewAttachUrls
-          })
-        });
-        spaNewAttachUrls = [];
-        spaSupportSelectedId = res.inquiry?.id || null;
-        if (typeof loadDrawerInquiries === 'function') loadDrawerInquiries();
-        await renderSpaSupport(rootId);
-        if (spaSupportSelectedId && typeof window.openFloatingChatPopup === 'function') {
-          window.openFloatingChatPopup(spaSupportSelectedId);
+  /* =========================
+     BOARD (NOTICES / EVENTS / COMMUNITY)
+  ========================= */
+
+  async function renderBoard(boardKey) {
+    const meta = BOARD_META[boardKey];
+    const root = document.getElementById(meta.rootId);
+    if (!root) return;
+
+    const canWrite = meta.staffOnly ? isStaff(state.user) : Boolean(state.user);
+    const activeTag = state.activeBoardTag[boardKey] || "";
+
+    const categoryOptionsHtml = Object.entries(meta.categories)
+      .map(([k, label]) => `<option value="${escapeHtml(k)}">${escapeHtml(label)}</option>`)
+      .join("");
+
+    root.innerHTML = `
+      <div class="board-toolbar" style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;margin-bottom:18px;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input
+            type="text"
+            id="${boardKey}TagFilterInput"
+            value="${escapeHtml(activeTag)}"
+            placeholder="#해시태그 검색 (예: 업데이트)"
+            style="padding:8px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);"
+          />
+          <button type="button" class="header-button" id="${boardKey}TagFilterBtn">검색</button>
+          ${
+            activeTag
+              ? `<button type="button" class="header-button" id="${boardKey}TagClearBtn">초기화</button>`
+              : ""
+          }
+        </div>
+        ${
+          canWrite
+            ? `<button type="button" class="submit-button" id="${boardKey}OpenWriteBtn" style="width:auto;margin-top:0;padding:9px 16px;">+ 글쓰기</button>`
+            : ""
         }
+      </div>
+
+      ${
+        canWrite
+          ? `
+        <form id="${boardKey}WriteForm" class="board-editor-box" hidden style="margin-bottom:22px;padding:18px;border-radius:12px;border:1px solid var(--border);background:var(--surface);">
+          <h3 style="margin-bottom:12px;">새 ${escapeHtml(meta.label)} 작성</h3>
+          <div style="display:grid;gap:10px;">
+            <select id="${boardKey}CategoryInput" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);">
+              ${categoryOptionsHtml}
+            </select>
+            <input type="text" id="${boardKey}TitleInput" placeholder="제목을 입력하세요" maxlength="200" style="padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" required />
+            <textarea id="${boardKey}ContentInput" rows="6" placeholder="내용을 입력하세요 (HTML 일부 태그 지원)" style="padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" required></textarea>
+            <input type="text" id="${boardKey}HashtagsInput" placeholder="해시태그 (공백 또는 쉼표로 구분, 예: 공지, 이벤트)" style="padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
+            ${
+              meta.staffOnly
+                ? `
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <select id="${boardKey}SendModeInput" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);">
+                  <option value="NOW">즉시 게시</option>
+                  <option value="SCHEDULE">예약 발송</option>
+                </select>
+                <input type="datetime-local" id="${boardKey}ScheduledAtInput" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
+              </div>
+            `
+                : ""
+            }
+            <div style="display:flex;gap:8px;justify-content:flex-end;">
+              <button type="button" class="header-button" id="${boardKey}CancelWriteBtn">취소</button>
+              <button type="submit" class="submit-button" style="width:auto;margin-top:0;padding:9px 18px;">등록</button>
+            </div>
+          </div>
+        </form>
+      `
+          : ""
+      }
+
+      <div id="${boardKey}PostsContainer" class="board-post-list">
+        <div class="empty-state">게시글을 불러오는 중입니다...</div>
+      </div>
+    `;
+
+    const tagInput = document.getElementById(`${boardKey}TagFilterInput`);
+    document.getElementById(`${boardKey}TagFilterBtn`)?.addEventListener("click", () => {
+      state.activeBoardTag[boardKey] = String(tagInput?.value || "").trim();
+      renderBoard(boardKey);
+    });
+    document.getElementById(`${boardKey}TagClearBtn`)?.addEventListener("click", () => {
+      state.activeBoardTag[boardKey] = "";
+      renderBoard(boardKey);
+    });
+
+    const openWriteBtn = document.getElementById(`${boardKey}OpenWriteBtn`);
+    const writeForm = document.getElementById(`${boardKey}WriteForm`);
+    const cancelWriteBtn = document.getElementById(`${boardKey}CancelWriteBtn`);
+
+    openWriteBtn?.addEventListener("click", () => {
+      if (writeForm) writeForm.hidden = !writeForm.hidden;
+    });
+    cancelWriteBtn?.addEventListener("click", () => {
+      if (writeForm) writeForm.hidden = true;
+    });
+
+    writeForm?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const payload = {
+          category: document.getElementById(`${boardKey}CategoryInput`)?.value,
+          title: document.getElementById(`${boardKey}TitleInput`)?.value,
+          content: document.getElementById(`${boardKey}ContentInput`)?.value,
+          hashtags: document.getElementById(`${boardKey}HashtagsInput`)?.value,
+          sendMode: document.getElementById(`${boardKey}SendModeInput`)?.value || "NOW",
+          scheduledAt: document.getElementById(`${boardKey}ScheduledAtInput`)?.value || null
+        };
+        await apiFetch(meta.endpoint, { method: "POST", body: payload });
+        writeForm.reset();
+        writeForm.hidden = true;
+        await renderBoard(boardKey);
       } catch (err) {
         alert(err.message);
       }
-    };
-    writePanel.appendChild(form);
-    root.appendChild(writePanel);
+    });
 
-    listBtn.onclick = () => {
-      listPanel.hidden = false;
-      writePanel.hidden = true;
-      listBtn.classList.add('active');
-      writeBtn.classList.remove('active');
-    };
-    writeBtn.onclick = () => {
-      listPanel.hidden = true;
-      writePanel.hidden = false;
-      listBtn.classList.remove('active');
-      writeBtn.classList.add('active');
-    };
-    await loadSpaSupportList(rootId);
+    await loadBoardPosts(boardKey);
   }
 
-  async function loadSpaSupportList(rootId) {
-    const listBox = document.getElementById('spaSupListBox');
-    if (!listBox) return;
+  async function loadBoardPosts(boardKey) {
+    const meta = BOARD_META[boardKey];
+    const container = document.getElementById(`${boardKey}PostsContainer`);
+    if (!container) return;
+
     try {
-      const data = await apiRequest('/inquiries', { method: 'GET' });
-      spaSupportInquiries = Array.isArray(data.inquiries) ? data.inquiries : [];
-      if (spaSupportInquiries.length === 0) {
-        listBox.innerHTML = '<div class="empty-state">표시할 문의가 없습니다.</div>';
+      const tagParam = state.activeBoardTag[boardKey]
+        ? `?tag=${encodeURIComponent(state.activeBoardTag[boardKey])}`
+        : "";
+      const data = await apiFetch(`${meta.endpoint}${tagParam}`);
+      const posts = data.posts || [];
+
+      if (posts.length === 0) {
+        container.innerHTML = `<div class="empty-state">표시할 게시글이 없습니다.</div>`;
         return;
       }
-      listBox.innerHTML = '';
-      spaSupportInquiries.forEach((item) => {
-        const card = makeEl('div', 'padding:14px 16px;margin-bottom:10px;cursor:pointer;');
-        card.className = 'content-card';
-        const top = makeEl('div', 'display:flex;justify-content:space-between;margin-bottom:4px;');
-        const handlerText = item.primaryHandlerName ? ` · 담당: ${item.primaryHandlerName}` : '';
-        top.append(
-          makeEl('span', 'font-size:0.74rem;font-weight:700;color:var(--accent);', `[${item.inquiryTypeLabel}]`),
-          makeEl('small', 'font-size:0.72rem;color:var(--text-muted);', `${INQUIRY_STATUS_LABELS[item.status] || item.status}${handlerText}`)
-        );
-        card.append(
-          top,
-          makeEl('h4', 'font-size:0.92rem;color:var(--text-main);margin-bottom:4px;', item.displayTitle || item.title),
-          makeEl('small', 'font-size:0.72rem;color:var(--text-muted);', new Date(item.createdAt).toLocaleString('ko-KR'))
-        );
-        card.onclick = () => {
-          if (typeof window.openFloatingChatPopup === 'function') {
-            window.openFloatingChatPopup(item.id);
+
+      container.innerHTML = posts
+        .map((post) => {
+          const canEditOrDelete = Boolean(
+            state.user && (isStaff(state.user) || post.authorId === state.user.id)
+          );
+          const tagsHtml = (post.hashtags || [])
+            .map((t) => `<span style="font-size:0.78rem;color:var(--accent);margin-right:6px;">#${escapeHtml(t)}</span>`)
+            .join("");
+
+          const readBadgeHtml =
+            boardKey === "notice" && state.user
+              ? post.hasReadByMe
+                ? `<span style="font-size:0.75rem;opacity:0.75;">✓ 읽음 확인됨</span>`
+                : `<button type="button" class="header-button" data-mark-read="${escapeHtml(post.id)}">읽음 확인</button>`
+              : "";
+
+          const readersInfoHtml =
+            boardKey === "notice" && isGMUser(state.user) && Array.isArray(post.readers)
+              ? `<div style="margin-top:8px;font-size:0.78rem;opacity:0.8;">열람자 (${post.readers.length}명): ${
+                  post.readers.map((r) => `${escapeHtml(r.nickname)}(${escapeHtml(r.role)})`).join(", ") || "없음"
+                }</div>`
+              : "";
+
+          return `
+            <article class="board-post-card" style="padding:18px;border-radius:12px;border:1px solid var(--border);background:var(--surface);margin-bottom:14px;">
+              <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+                <span style="font-size:0.78rem;color:var(--accent);font-weight:700;">
+                  [${escapeHtml(post.categoryLabel || post.category)}]
+                  ${post.isScheduled ? " · 예약됨" : ""}
+                </span>
+                <span style="font-size:0.78rem;opacity:0.75;">
+                  ${escapeHtml(post.authorName)} · ${escapeHtml(formatDate(post.publishedAt || post.createdAt))}
+                </span>
+              </div>
+
+              <h3 style="margin-bottom:10px;">${escapeHtml(post.title)}</h3>
+              <div class="board-post-body" style="line-height:1.65;margin-bottom:10px;">${post.content}</div>
+              ${tagsHtml ? `<div style="margin-bottom:10px;">${tagsHtml}</div>` : ""}
+
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div>${readBadgeHtml}</div>
+                ${
+                  canEditOrDelete
+                    ? `<button type="button" class="header-button" data-delete-post="${escapeHtml(post.id)}">삭제</button>`
+                    : ""
+                }
+              </div>
+              ${readersInfoHtml}
+
+              <div class="board-comments-box" data-comments-for="${escapeHtml(post.id)}" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+                <div class="comments-list" style="margin-bottom:8px;font-size:0.86rem;">댓글 불러오는 중...</div>
+                ${
+                  state.user
+                    ? `
+                  <form class="comment-create-form" data-post-id="${escapeHtml(post.id)}" style="display:flex;gap:8px;">
+                    <input type="text" name="content" placeholder="댓글을 입력하세요" maxlength="2000" required style="flex:1;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
+                    <button type="submit" class="header-button">등록</button>
+                  </form>
+                `
+                    : ""
+                }
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+
+      container.querySelectorAll("[data-mark-read]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/api/notices/${encodeURIComponent(btn.getAttribute("data-mark-read"))}/read`, {
+              method: "POST"
+            });
+            await loadBoardPosts(boardKey);
+          } catch (err) {
+            alert(err.message);
           }
-        };
-        listBox.appendChild(card);
+        });
+      });
+
+      container.querySelectorAll("[data-delete-post]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("이 게시글을 삭제하시겠습니까?")) return;
+          try {
+            await apiFetch(`${meta.endpoint}/${encodeURIComponent(btn.getAttribute("data-delete-post"))}`, {
+              method: "DELETE"
+            });
+            await loadBoardPosts(boardKey);
+          } catch (err) {
+            alert(err.message);
+          }
+        });
+      });
+
+      for (const post of posts) {
+        await loadPostComments(boardKey, post.id);
+      }
+
+      container.querySelectorAll(".comment-create-form").forEach((form) => {
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const postId = form.getAttribute("data-post-id");
+          const input = form.querySelector("input[name='content']");
+          const val = String(input?.value || "").trim();
+          if (!val) return;
+          try {
+            await apiFetch(`${meta.endpoint}/${encodeURIComponent(postId)}/comments`, {
+              method: "POST",
+              body: { content: val }
+            });
+            input.value = "";
+            await loadPostComments(boardKey, postId);
+          } catch (err) {
+            alert(err.message);
+          }
+        });
       });
     } catch (err) {
-      listBox.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+      container.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
     }
   }
+
+  async function loadPostComments(boardKey, postId) {
+    const meta = BOARD_META[boardKey];
+    const box = document.querySelector(`[data-comments-for="${postId}"] .comments-list`);
+    if (!box) return;
+
+    try {
+      const data = await apiFetch(`${meta.endpoint}/${encodeURIComponent(postId)}/comments`);
+      const comments = data.comments || [];
+      if (comments.length === 0) {
+        box.innerHTML = `<div style="opacity:0.65;">등록된 댓글이 없습니다.</div>`;
+        return;
+      }
+
+      box.innerHTML = comments
+        .map(
+          (c) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;">
+            <div>
+              <strong>${escapeHtml(c.authorNickname)}</strong>
+              <span style="font-size:0.74rem;opacity:0.7;">[${escapeHtml(c.authorRole)}]</span>:
+              <span>${escapeHtml(c.content)}</span>
+            </div>
+            ${
+              c.canDelete
+                ? `<button type="button" data-del-comment="${escapeHtml(c.id)}" data-post="${escapeHtml(postId)}" style="border:0;background:transparent;color:var(--accent);cursor:pointer;font-size:0.75rem;">삭제</button>`
+                : ""
+            }
+          </div>
+        `
+        )
+        .join("");
+
+      box.querySelectorAll("[data-del-comment]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const cid = btn.getAttribute("data-del-comment");
+          const pid = btn.getAttribute("data-post");
+          try {
+            await apiFetch(`${meta.endpoint}/${encodeURIComponent(pid)}/comments/${encodeURIComponent(cid)}`, {
+              method: "DELETE"
+            });
+            await loadPostComments(boardKey, pid);
+          } catch (err) {
+            alert(err.message);
+          }
+        });
+      });
+    } catch {
+      box.innerHTML = `<div style="opacity:0.65;">댓글을 불러오지 못했습니다.</div>`;
+    }
+  }
+
+  /* =========================
+     SUPPORT (INQUIRIES & CHAT)
+  ========================= */
+
+  async function renderSupportView() {
+    const root = document.getElementById("spaSupportRoot");
+    if (!root) return;
+
+    if (!state.user) {
+      root.innerHTML = `
+        <div class="empty-state">
+          1:1 문의를 작성하고 상담하려면 먼저 로그인해 주세요.<br />
+          <button type="button" class="submit-button" id="supportPromptLoginBtn" style="width:auto;margin-top:12px;padding:10px 18px;">LOGIN</button>
+        </div>
+      `;
+      document.getElementById("supportPromptLoginBtn")?.addEventListener("click", () => {
+        document.getElementById("openAuthBtn")?.click();
+      });
+      return;
+    }
+
+    const typeOpts = Object.entries(INQUIRY_TYPE_LABELS)
+      .map(([k, v]) => `<option value="${escapeHtml(k)}">${escapeHtml(v)}</option>`)
+      .join("");
+
+    root.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px;">
+        <form id="newInquiryForm" style="padding:18px;border-radius:12px;border:1px solid var(--border);background:var(--surface);">
+          <h3 style="margin-bottom:12px;">새 문의 작성</h3>
+          <div style="display:grid;gap:10px;">
+            <label style="font-size:0.85rem;">문의 유형</label>
+            <select id="inquiryTypeSelect" style="padding:9px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);">
+              ${typeOpts}
+            </select>
+            <label style="font-size:0.85rem;">문의 내용</label>
+            <textarea id="inquiryContentInput" rows="5" maxlength="5000" required placeholder="문의하실 내용을 자세히 적어주세요." style="padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);"></textarea>
+            <button type="submit" class="submit-button" style="margin-top:4px;">문의 등록</button>
+          </div>
+        </form>
+
+        <div style="padding:18px;border-radius:12px;border:1px solid var(--border);background:var(--surface);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <h3>내 / 담당 문의 목록</h3>
+            <button type="button" class="header-button" id="refreshSupportListBtn">새로고침</button>
+          </div>
+          <div id="supportInquiryList" style="max-height:240px;overflow-y:auto;margin-bottom:14px;">불러오는 중...</div>
+
+          <div id="supportChatBox" hidden style="border-top:1px solid var(--border);padding-top:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+              <strong id="supportChatTitle">채팅방</strong>
+              <div id="supportChatActions" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+            </div>
+            <div id="supportChatMessages" style="max-height:220px;overflow-y:auto;padding:8px;border-radius:8px;background:var(--bg);margin-bottom:8px;"></div>
+            <form id="supportChatForm" style="display:flex;gap:8px;">
+              <input type="text" id="supportChatInput" placeholder="메시지를 입력하세요" maxlength="4000" style="flex:1;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
+              <button type="submit" class="header-button">전송</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("newInquiryForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const inquiryType = document.getElementById("inquiryTypeSelect")?.value;
+        const content = String(document.getElementById("inquiryContentInput")?.value || "").trim();
+        const res = await apiFetch("/api/inquiries", {
+          method: "POST",
+          body: { inquiryType, content }
+        });
+        document.getElementById("inquiryContentInput").value = "";
+        await loadSupportInquiries(res.inquiry?.id || null);
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+
+    document.getElementById("refreshSupportListBtn")?.addEventListener("click", () => {
+      loadSupportInquiries(state.selectedInquiryId);
+    });
+
+    document.getElementById("supportChatForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!state.selectedInquiryId) return;
+      const input = document.getElementById("supportChatInput");
+      const message = String(input?.value || "").trim();
+      if (!message) return;
+      try {
+        await apiFetch(`/api/inquiries/${encodeURIComponent(state.selectedInquiryId)}/messages`, {
+          method: "POST",
+          body: { message }
+        });
+        input.value = "";
+        await loadInquiryChat(state.selectedInquiryId);
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+
+    await loadSupportInquiries();
+    await renderInquiryDrawer();
+  }
+
+  async function loadSupportInquiries(focusId = null) {
+    const listEl = document.getElementById("supportInquiryList");
+    if (!listEl) return;
+
+    try {
+      const data = await apiFetch("/api/inquiries");
+      const items = data.inquiries || [];
+
+      if (items.length === 0) {
+        listEl.innerHTML = `<div class="empty-state">표시할 문의가 없습니다.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = items
+        .map(
+          (inq) => `
+          <div data-open-inquiry="${escapeHtml(inq.id)}" style="padding:10px;border-radius:8px;border:1px solid var(--border);margin-bottom:8px;cursor:pointer;background:${
+            state.selectedInquiryId === inq.id ? "rgba(255,255,255,0.06)" : "transparent"
+          };">
+            <div style="font-weight:700;font-size:0.9rem;">${escapeHtml(inq.displayTitle || inq.title)}</div>
+            <div style="font-size:0.76rem;opacity:0.75;margin-top:4px;">
+              상태: ${escapeHtml(inq.status)}
+              ${inq.primaryHandlerName ? ` · 담당: ${escapeHtml(inq.primaryHandlerName)}` : ""}
+              · ${escapeHtml(formatDate(inq.createdAt))}
+            </div>
+          </div>
+        `
+        )
+        .join("");
+
+      listEl.querySelectorAll("[data-open-inquiry]").forEach((el) => {
+        el.addEventListener("click", () => {
+          openInquiryChat(el.getAttribute("data-open-inquiry"));
+        });
+      });
+
+      const targetId = focusId || state.selectedInquiryId || items[0].id;
+      if (targetId) {
+        await openInquiryChat(targetId);
+      }
+    } catch (err) {
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function openInquiryChat(inquiryId) {
+    stopChatPolling();
+    state.selectedInquiryId = inquiryId;
+
+    const chatBox = document.getElementById("supportChatBox");
+    const titleEl = document.getElementById("supportChatTitle");
+    const actionsEl = document.getElementById("supportChatActions");
+    const inputEl = document.getElementById("supportChatInput");
+    if (!chatBox) return;
+
+    try {
+      const detail = await apiFetch(`/api/inquiries/${encodeURIComponent(inquiryId)}`);
+      const inq = detail.inquiry;
+      chatBox.hidden = false;
+      if (titleEl) titleEl.textContent = inq.displayTitle || inq.title;
+      if (inputEl) inputEl.disabled = !inq.canSpeakChat || inq.status === "ARCHIVED";
+
+      if (actionsEl) {
+        const btns = [];
+        if (isStaff(state.user) && !inq.primaryHandlerId && inq.status !== "ARCHIVED") {
+          btns.push(`<button type="button" class="header-button" id="claimInquiryBtn">담당하기</button>`);
+        }
+        if (isManagerUser(state.user) && inq.primaryHandlerId === state.user.id && inq.status !== "ARCHIVED") {
+          btns.push(`<button type="button" class="header-button" id="callGmBtn">GM 호출</button>`);
+        }
+        if (isGMUser(state.user) && inq.status !== "ARCHIVED") {
+          btns.push(`<button type="button" class="header-button" id="completeInquiryBtn">처리완료</button>`);
+        }
+        actionsEl.innerHTML = btns.join("");
+
+        document.getElementById("claimInquiryBtn")?.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/api/inquiries/${encodeURIComponent(inquiryId)}/claim`, { method: "POST" });
+            await loadSupportInquiries(inquiryId);
+          } catch (err) {
+            alert(err.message);
+          }
+        });
+
+        document.getElementById("callGmBtn")?.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/api/inquiries/${encodeURIComponent(inquiryId)}/call-gm`, {
+              method: "POST",
+              body: {}
+            });
+            alert("GM에게 지원 요청을 보냈습니다.");
+          } catch (err) {
+            alert(err.message);
+          }
+        });
+
+        document.getElementById("completeInquiryBtn")?.addEventListener("click", async () => {
+          if (!confirm("문의를 처리 완료하고 비공개 기록지로 이관하시겠습니까?")) return;
+          try {
+            const res = await apiFetch(`/api/inquiries/${encodeURIComponent(inquiryId)}/complete`, {
+              method: "POST"
+            });
+            alert(`처리 완료되었습니다. (기록번호: ${res.archiveNumber || "-"})`);
+            await loadSupportInquiries(null);
+          } catch (err) {
+            alert(err.message);
+          }
+        });
+      }
+
+      await loadInquiryChat(inquiryId);
+
+      state.chatTimer = setInterval(() => {
+        if (state.currentView === "support" && state.selectedInquiryId === inquiryId) {
+          loadInquiryChat(inquiryId);
+        }
+      }, 4000);
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async function loadInquiryChat(inquiryId) {
+    const msgsEl = document.getElementById("supportChatMessages");
+    if (!msgsEl) return;
+
+    try {
+      const data = await apiFetch(`/api/inquiries/${encodeURIComponent(inquiryId)}/messages`);
+      const messages = data.messages || [];
+      if (messages.length === 0) {
+        msgsEl.innerHTML = `<div style="opacity:0.65;font-size:0.84rem;">대화 내역이 없습니다.</div>`;
+        return;
+      }
+
+      msgsEl.innerHTML = messages
+        .map(
+          (m) => `
+          <div style="margin-bottom:8px;font-size:0.86rem;">
+            <strong>${escapeHtml(m.senderNickname)}</strong>
+            <span style="font-size:0.74rem;opacity:0.7;">[${escapeHtml(m.senderRole)}]</span>
+            <span style="font-size:0.72rem;opacity:0.6;">· ${escapeHtml(formatDate(m.createdAt))}</span>
+            <div style="margin-top:2px;">${escapeHtml(m.message)}</div>
+          </div>
+        `
+        )
+        .join("");
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+    } catch {
+      msgsEl.innerHTML = `<div style="opacity:0.65;font-size:0.84rem;">메시지를 불러오지 못했습니다.</div>`;
+    }
+  }
+
+  /* =========================
+     INQUIRY DRAWER
+  ========================= */
+
+  async function renderInquiryDrawer(filterType = "ALL") {
+    const listEl = document.getElementById("inquiryDrawerList");
+    const badgeEl = document.getElementById("inquiryDrawerCountBadge");
+    if (!listEl) return;
+
+    if (!state.user) {
+      if (badgeEl) badgeEl.hidden = true;
+      listEl.innerHTML = `<div class="empty-state">로그인 후 접근 가능한 문의 목록을 확인할 수 있습니다.</div>`;
+      return;
+    }
+
+    try {
+      const query = filterType && filterType !== "ALL" ? `?type=${encodeURIComponent(filterType)}` : "";
+      const data = await apiFetch(`/api/inquiries${query}`);
+      const list = data.inquiries || [];
+
+      if (badgeEl) {
+        badgeEl.textContent = String(list.length);
+        badgeEl.hidden = list.length === 0;
+      }
+
+      if (list.length === 0) {
+        listEl.innerHTML = `<div class="empty-state">해당 유형의 문의가 없습니다.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = list
+        .map(
+          (inq) => `
+          <div class="drawer-inquiry-item" data-drawer-inquiry="${escapeHtml(inq.id)}" style="padding:12px;border-radius:10px;border:1px solid var(--border);margin-bottom:10px;cursor:pointer;">
+            <div style="font-weight:700;font-size:0.88rem;">${escapeHtml(inq.displayTitle || inq.title)}</div>
+            <div style="font-size:0.75rem;opacity:0.75;margin-top:4px;">${escapeHtml(inq.status)} · ${escapeHtml(formatDate(inq.createdAt))}</div>
+          </div>
+        `
+        )
+        .join("");
+
+      listEl.querySelectorAll("[data-drawer-inquiry]").forEach((el) => {
+        el.addEventListener("click", async () => {
+          const id = el.getAttribute("data-drawer-inquiry");
+          if (typeof window.closeInquiryDrawer === "function") window.closeInquiryDrawer();
+          await navigateTo("support");
+          await openInquiryChat(id);
+        });
+      });
+    } catch {
+      listEl.innerHTML = `<div class="empty-state">문의 목록을 불러오지 못했습니다.</div>`;
+    }
+  }
+
+  /* =========================
+     STAFF GUIDE VIEW
+  ========================= */
+
+  async function renderStaffGuideView() {
+    const blocked = document.getElementById("spaGuideBlocked");
+    const content = document.getElementById("spaGuideContent");
+    if (!blocked || !content) return;
+
+    if (!canAccessGuide(state.user)) {
+      blocked.hidden = false;
+      content.hidden = true;
+      return;
+    }
+
+    blocked.hidden = true;
+    content.hidden = false;
+
+    try {
+      const data = await apiFetch("/api/staff-guides");
+      const guides = data.guides || [];
+      const canWrite = Boolean(data.canWrite);
+
+      content.innerHTML = `
+        ${
+          canWrite
+            ? `
+          <form id="staffGuideCreateForm" style="padding:18px;border-radius:12px;border:1px solid var(--border);background:var(--surface);margin-bottom:18px;">
+            <h3 style="margin-bottom:10px;">새 안내 지침 등록</h3>
+            <div style="display:grid;gap:10px;">
+              <input type="text" id="guideTitleInput" placeholder="지침 제목" maxlength="200" required style="padding:9px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
+              <textarea id="guideContentInput" rows="4" placeholder="지침 내용을 입력하세요" required style="padding:9px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);"></textarea>
+              <button type="submit" class="submit-button" style="width:auto;margin-top:0;padding:9px 18px;">등록</button>
+            </div>
+          </form>
+        `
+            : ""
+        }
+        ${
+          guides.length === 0
+            ? `<div class="empty-state">등록된 안내 지침이 없습니다.</div>`
+            : guides
+                .map(
+                  (g) => `
+              <article style="padding:18px;border-radius:12px;border:1px solid var(--border);background:var(--surface);margin-bottom:12px;">
+                <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                  <strong>${escapeHtml(g.title)}</strong>
+                  <span style="font-size:0.78rem;opacity:0.75;">${escapeHtml(g.authorName)} · ${escapeHtml(formatDate(g.createdAt))}</span>
+                </div>
+                <div style="white-space:pre-line;line-height:1.6;margin-bottom:10px;">${escapeHtml(g.content)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span style="font-size:0.78rem;opacity:0.75;">확인 인원: ${(g.readers || []).length}명</span>
+                  ${
+                    g.hasReadByMe
+                      ? `<span style="font-size:0.78rem;color:var(--accent);">✓ 확인 완료</span>`
+                      : `<button type="button" class="header-button" data-guide-read="${escapeHtml(g.id)}">지침 확인</button>`
+                  }
+                </div>
+              </article>
+            `
+                )
+                .join("")
+        }
+      `;
+
+      document.getElementById("staffGuideCreateForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await apiFetch("/api/staff-guides", {
+            method: "POST",
+            body: {
+              title: document.getElementById("guideTitleInput")?.value,
+              content: document.getElementById("guideContentInput")?.value
+            }
+          });
+          await renderStaffGuideView();
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+
+      content.querySelectorAll("[data-guide-read]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/api/staff-guides/${encodeURIComponent(btn.getAttribute("data-guide-read"))}/read`, {
+              method: "POST"
+            });
+            await renderStaffGuideView();
+          } catch (err) {
+            alert(err.message);
+          }
+        });
+      });
+    } catch (err) {
+      content.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  /* =========================
+     ADMIN VIEW (ARCHIVES & STATS)
+  ========================= */
+
+  async function renderAdminView() {
+    const blocked = document.getElementById("spaAdminBlocked");
+    const content = document.getElementById("spaAdminContent");
+    if (!blocked || !content) return;
+
+    if (!isGMUser(state.user)) {
+      blocked.hidden = false;
+      content.hidden = true;
+      return;
+    }
+
+    blocked.hidden = true;
+    content.hidden = false;
+    content.innerHTML = `<div class="empty-state">운영진 데이터를 불러오는 중입니다...</div>`;
+
+    try {
+      const [archivesRes, statsRes] = await Promise.all([
+        apiFetch("/api/archives"),
+        apiFetch("/api/stats/monthly")
+      ]);
+
+      const archives = archivesRes.archives || [];
+      const statsItems = statsRes.items || [];
+
+      content.innerHTML = `
+        <div style="display:grid;gap:20px;">
+          <section style="padding:18px;border-radius:12px;border:1px solid var(--border);background:var(--surface);">
+            <h3 style="margin-bottom:12px;">월별 응대 실적 (${escapeHtml(statsRes.yearMonth || "")})</h3>
+            ${
+              statsItems.length === 0
+                ? `<div class="empty-state">응대 실적 데이터가 없습니다.</div>`
+                : `
+              <div style="display:grid;gap:8px;">
+                ${statsItems
+                  .map(
+                    (s) => `
+                  <div style="display:flex;justify-content:space-between;padding:8px 10px;border-radius:8px;background:var(--bg);">
+                    <span>${escapeHtml(s.operatorName)} (${escapeHtml(s.gamertag || "-")})</span>
+                    <strong>${escapeHtml(String(s.totalCount ?? s.handledCount ?? 0))}건</strong>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>
+            `
+            }
+          </section>
+
+          <section style="padding:18px;border-radius:12px;border:1px solid var(--border);background:var(--surface);">
+            <h3 style="margin-bottom:12px;">비공개 문의 기록지 (${archives.length}건)</h3>
+            ${
+              archives.length === 0
+                ? `<div class="empty-state">보관된 비공개 기록지가 없습니다.</div>`
+                : `
+              <div style="display:grid;gap:10px;">
+                ${archives
+                  .map(
+                    (a) => `
+                  <div style="padding:12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);">
+                    <div style="font-weight:700;">[${escapeHtml(a.archiveNumber)}] ${escapeHtml(a.title)}</div>
+                    <div style="font-size:0.78rem;opacity:0.75;margin-top:4px;">
+                      작성자: ${escapeHtml(a.authorGamertag)} · 처리자: ${escapeHtml(a.handledByNames || a.completedByName)} · ${escapeHtml(formatDate(a.completedAt))}
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>
+            `
+            }
+          </section>
+        </div>
+      `;
+    } catch (err) {
+      content.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  /* =========================
+     INITIALIZATION & EVENTS
+  ========================= */
+
+  function bindGlobalEvents() {
+    document.addEventListener("click", (e) => {
+      const navLink = e.target.closest("[data-spa-view]");
+      if (navLink) {
+        const view = navLink.getAttribute("data-spa-view");
+        if (VALID_VIEWS.has(view)) {
+          e.preventDefault();
+          navigateTo(view, true);
+        }
+      }
+    });
+
+    document.getElementById("inquiryTypeTabs")?.addEventListener("click", (e) => {
+      const tabBtn = e.target.closest("button[data-type]");
+      if (!tabBtn) return;
+      document.querySelectorAll("#inquiryTypeTabs button").forEach((b) => b.classList.remove("active"));
+      tabBtn.classList.add("active");
+      renderInquiryDrawer(tabBtn.getAttribute("data-type"));
+    });
+
+    document.getElementById("openInquiryDrawerBtn")?.addEventListener("click", () => {
+      renderInquiryDrawer(
+        document.querySelector("#inquiryTypeTabs button.active")?.getAttribute("data-type") || "ALL"
+      );
+    });
+
+    window.addEventListener("popstate", () => {
+      navigateTo(getViewFromHash(), false);
+    });
+
+    window.addEventListener("seleria:auth-changed", async () => {
+      await refreshCurrentUser();
+      await renderInquiryDrawer();
+      await navigateTo(state.currentView, false);
+    });
+  }
+
+  window.spaNavigate = (view) => navigateTo(view, true);
+
+  document.addEventListener("DOMContentLoaded", async () => {
+    bindGlobalEvents();
+    await refreshCurrentUser();
+    await renderInquiryDrawer();
+    await navigateTo(getViewFromHash(), false);
+  });
 })();
