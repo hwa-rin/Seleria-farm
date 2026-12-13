@@ -1,6 +1,6 @@
 /* =========================
    SELERIA FARM
-   CLOUDFLARE WORKER (INTEGRATED)
+   CLOUDFLARE WORKER (INTEGRATED + CACHE SYNC)
 ========================= */
 
 const SESSION_COOKIE = "seleria_session";
@@ -25,13 +25,6 @@ const INQUIRY_TYPE_LABELS = {
   NOTICE: "공지",
   BUG: "버그",
   CASH: "캐시"
-};
-
-const NOTICE_TYPES = ["GENERAL", "POLICY", "PATCH"];
-const NOTICE_TYPE_LABELS = {
-  GENERAL: "전체공지",
-  POLICY: "서버운영방침",
-  PATCH: "패치노트"
 };
 
 const MANAGER_ALLOWED_TYPES = new Set(["ETC", "RECOVERY", "EVENT", "NOTICE"]);
@@ -99,19 +92,6 @@ function normalizeInquiryType(rawType) {
   return map[val] || null;
 }
 
-function normalizeNoticeType(raw) {
-  const val = String(raw || "").trim().toUpperCase();
-  const map = {
-    GENERAL: "GENERAL",
-    전체공지: "GENERAL",
-    POLICY: "POLICY",
-    서버운영방침: "POLICY",
-    PATCH: "PATCH",
-    패치노트: "PATCH"
-  };
-  return map[val] || null;
-}
-
 function formatInquiryTitle(type, gamertag) {
   const label = INQUIRY_TYPE_LABELS[type] || "기타";
   return `[${label}] - ${gamertag}님의 문의입니다.`;
@@ -161,19 +141,95 @@ async function ensureVerificationTable(env) {
   `).run();
 }
 
-async function ensureNoticesTable(env) {
+async function ensureCacheMetaTable(env) {
   await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS notices (
-      id TEXT PRIMARY KEY,
-      category TEXT NOT NULL,
-      title TEXT NOT NULL,
-      content TEXT NOT NULL,
-      author_id TEXT NOT NULL,
-      author_name TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+    CREATE TABLE IF NOT EXISTS system_cache_meta (
+      cache_key TEXT PRIMARY KEY,
+      reset_at INTEGER NOT NULL
     )
   `).run();
+}
+
+async function getCacheResetMap(env) {
+  await ensureCacheMetaTable(env);
+  const rows = await env.DB.prepare(`
+    SELECT cache_key, reset_at FROM system_cache_meta
+  `).all();
+
+  const map = {
+    notice_alerts: 0,
+    notices_list: 0,
+    guides_list: 0,
+    all: 0
+  };
+
+  for (const r of rows.results || []) {
+    map[r.cache_key] = Number(r.reset_at || 0);
+  }
+  return map;
+}
+
+async function getCacheMeta(request, env) {
+  try {
+    const cacheResetMap = await getCacheResetMap(env);
+    return json({ success: true, cacheResetMap });
+  } catch {
+    return errorResponse("캐시 동기화 정보를 불러오지 못했습니다.", 500);
+  }
+}
+
+async function clearAdminSelectedCache(request, env) {
+  try {
+    if (!requireSameOrigin(request)) {
+      return errorResponse("잘못된 요청입니다.", 403);
+    }
+
+    const actor = await getCurrentUser(request, env);
+    if (!actor) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isMasterGM(actor)) {
+      return errorResponse("캐시 선택 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
+    }
+
+    await ensureCacheMetaTable(env);
+
+    const data = await request.json().catch(() => ({}));
+    const allowed = ["notice_alerts", "notices_list", "guides_list", "all"];
+    const targets = Array.isArray(data.targets)
+      ? data.targets.filter((t) => allowed.includes(t))
+      : [];
+
+    if (targets.length === 0) {
+      return errorResponse("초기화할 캐시 항목을 1개 이상 선택해 주세요.");
+    }
+
+    const resetAt = Date.now();
+    for (const key of targets) {
+      await env.DB.prepare(`
+        INSERT INTO system_cache_meta (cache_key, reset_at)
+        VALUES (?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET reset_at = excluded.reset_at
+      `).bind(key, resetAt).run();
+    }
+
+    await writeAuditLog(env, request, actor, {
+      action: "CACHE_SELECTIVE_CLEAR",
+      targetType: "SYSTEM_CACHE",
+      targetId: targets.join(","),
+      detail: { targets, resetAt }
+    });
+
+    const cacheResetMap = await getCacheResetMap(env);
+    return json({
+      success: true,
+      message: "선택한 캐시가 초기화되었으며 다른 사용자에게도 동일하게 반영됩니다.",
+      clearedTargets: targets,
+      resetAt,
+      cacheResetMap
+    });
+  } catch (error) {
+    console.error("캐시 초기화 오류:", error);
+    return errorResponse("캐시 초기화 중 오류가 발생했습니다.", 500);
+  }
 }
 
 async function ensureSupportTables(env) {
@@ -459,31 +515,14 @@ async function getCollaboratorRecord(env, inquiryId, userId) {
 
 async function canViewInquiry(env, user, inquiry) {
   if (!user || !inquiry) return false;
-
-  // 1. GM(최초 관리자 포함)은 담당자 설정 여부와 무관하게 모든 문의 및 대화 열람 가능
   if (isGM(user)) return true;
+  if (inquiry.author_id === user.id) return true;
 
-  // 2. 문의 작성자 본인
-  if (inquiry.author_id === user.id) {
-    return true;
-  }
-
-  // 3. MANAGER 권한 규칙
   if (isManager(user)) {
-    // 버그, 캐시는 아예 접근 불가
     if (MANAGER_BLOCKED_TYPES.has(inquiry.inquiry_type)) return false;
     if (!MANAGER_ALLOWED_TYPES.has(inquiry.inquiry_type)) return false;
-
-    // 아직 담당자가 없을 때(미배정)만 열람 가능 (담당하기를 누르기 전)
-    if (!inquiry.primary_handler_id) {
-      return true;
-    }
-
-    // 담당자가 설정된 후에는 "본인이 담당자인 경우"만 열람 가능 (다른 MANAGER는 차단)
-    if (inquiry.primary_handler_id === user.id) {
-      return true;
-    }
-
+    if (!inquiry.primary_handler_id) return true;
+    if (inquiry.primary_handler_id === user.id) return true;
     const collab = await getCollaboratorRecord(env, inquiry.id, user.id);
     return Boolean(collab && Number(collab.can_view) === 1);
   }
@@ -494,14 +533,9 @@ async function canViewInquiry(env, user, inquiry) {
 async function canSpeakInInquiry(env, user, inquiry) {
   if (!user || !inquiry) return false;
   if (inquiry.status === "ARCHIVED") return false;
-
-  // 1. 문의 작성자 본인
   if (inquiry.author_id === user.id) return true;
-
-  // 2. GM(최초 관리자 포함)은 모든 문의 대화 참여 가능
   if (isGM(user)) return true;
 
-  // 3. MANAGER는 담당자가 설정된 후 '본인이 담당자'일 때만 대화 가능 (담당하기 전에는 먼저 담당하기를 눌러야 함)
   if (isManager(user)) {
     if (MANAGER_BLOCKED_TYPES.has(inquiry.inquiry_type)) return false;
     if (inquiry.primary_handler_id === user.id) return true;
@@ -557,7 +591,7 @@ function safeParseJson(raw, fallback) {
 }
 
 /* =========================
-   BLOG / CAFE BOARD SYSTEM (NOTICE · EVENT · COMMUNITY + HASHTAGS + NOTIFICATIONS)
+   BLOG / CAFE BOARD SYSTEM
 ========================= */
 
 const BOARD_CONFIG = {
@@ -608,11 +642,11 @@ function normalizeHashtags(rawTags) {
 
 async function ensureAllBoardTables(env) {
   await env.DB.batch([
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, author_role TEXT DEFAULT 'MANAGER', scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS notice_comments (id TEXT PRIMARY KEY, notice_id TEXT NOT NULL, author_id TEXT NOT NULL, author_gamertag TEXT NOT NULL, author_nickname TEXT NOT NULL, author_role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, author_role TEXT DEFAULT 'MANAGER', scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS event_comments (id TEXT PRIMARY KEY, event_id TEXT NOT NULL, author_id TEXT NOT NULL, author_gamertag TEXT NOT NULL, author_nickname TEXT NOT NULL, author_role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS community_posts (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS community_posts (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, author_role TEXT DEFAULT 'USER', scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS community_comments (id TEXT PRIMARY KEY, post_id TEXT NOT NULL, author_id TEXT NOT NULL, author_gamertag TEXT NOT NULL, author_nickname TEXT NOT NULL, author_role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)`),
     env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS notice_reads (
@@ -630,18 +664,22 @@ async function ensureAllBoardTables(env) {
   for (const tbl of ["notices", "events", "community_posts"]) {
     try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN scheduled_at TEXT`).run(); } catch {}
     try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN hashtags_json TEXT DEFAULT '[]'`).run(); } catch {}
-  }   
+    try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN author_role TEXT DEFAULT 'MANAGER'`).run(); } catch {}
+  }
 }
 
-async function notifyAllUsersNewPost(env, boardType, postId, title, actorName) {
+async function notifyAllUsersPostChange(env, boardType, postId, title, actorName, actorRole, isUpdate = false) {
   if (boardType !== "notice" && boardType !== "event") return;
   const usersRes = await env.DB.prepare(`SELECT id FROM users LIMIT 500`).all();
   const ids = (usersRes.results || []).map((u) => u.id);
   const label = boardType === "notice" ? "공지사항" : "이벤트";
+  const roleUpper = String(actorRole || "MANAGER").toUpperCase();
+  const actionLabel = isUpdate ? `${label} 수정` : `새 ${label} 등록`;
+
   await createNotificationsForUsers(env, ids, {
-    category: boardType === "notice" ? "NEW_NOTICE" : "NEW_EVENT",
-    title: `📢 새 ${label} 등록`,
-    body: `[${label}] ${title}`,
+    category: boardType === "notice" ? (isUpdate ? "UPDATE_NOTICE" : "NEW_NOTICE") : (isUpdate ? "UPDATE_EVENT" : "NEW_EVENT"),
+    title: `[${roleUpper}] ${actionLabel}`,
+    body: `[${roleUpper}] ${title} (${actorName})`,
     inquiryId: null,
     inquiryType: boardType.toUpperCase(),
     actorName
@@ -661,6 +699,7 @@ function formatRichPost(row, boardType, nowIso) {
     hashtags: safeParseJson(row.hashtags_json, []),
     authorId: row.author_id,
     authorName: row.author_name,
+    authorRole: String(row.author_role || "MANAGER").toUpperCase(),
     scheduledAt: row.scheduled_at || null,
     isScheduled: Boolean(row.scheduled_at && row.scheduled_at > nowIso),
     publishedAt: effectiveAt,
@@ -747,6 +786,7 @@ async function createRichPost(request, env, boardType) {
     const content = sanitizeRichHtml(data.content);
     const hashtags = normalizeHashtags(data.hashtags);
     const sendMode = String(data.sendMode || "NOW").toUpperCase();
+    const actorRole = String(user.role || "MANAGER").toUpperCase();
 
     let scheduledIso = null;
     if (sendMode === "SCHEDULE" && cfg.staffOnlyWrite) {
@@ -764,19 +804,19 @@ async function createRichPost(request, env, boardType) {
     const isFuture = Boolean(scheduledIso && scheduledIso > nowIso);
 
     await env.DB.prepare(`
-      INSERT INTO ${cfg.table} (id, category, title, content, hashtags_json, author_id, author_name, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(postId, category, title, content, JSON.stringify(hashtags), user.id, user.nickname, scheduledIso, nowIso, nowIso).run();
+      INSERT INTO ${cfg.table} (id, category, title, content, hashtags_json, author_id, author_name, author_role, scheduled_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(postId, category, title, content, JSON.stringify(hashtags), user.id, user.nickname, actorRole, scheduledIso, nowIso, nowIso).run();
 
     if (!isFuture) {
-      await notifyAllUsersNewPost(env, boardType, postId, title, user.nickname);
+      await notifyAllUsersPostChange(env, boardType, postId, title, user.nickname, actorRole, false);
     }
 
     await writeAuditLog(env, request, user, {
       action: `${boardType.toUpperCase()}_CREATE`,
       targetType: boardType.toUpperCase(),
       targetId: postId,
-      detail: { category, title, hashtags, sendMode, scheduledAt: scheduledIso }
+      detail: { category, title, hashtags, sendMode, scheduledAt: scheduledIso, authorRole: actorRole }
     });
 
     const created = await env.DB.prepare(`SELECT * FROM ${cfg.table} WHERE id = ? LIMIT 1`).bind(postId).first();
@@ -813,18 +853,21 @@ async function updateRichPost(request, env, boardType, postId) {
     const content = sanitizeRichHtml(data.content);
     const hashtags = normalizeHashtags(data.hashtags);
     const nowIso = new Date().toISOString();
+    const editorRole = isStaffUser(user) ? String(user.role || "MANAGER").toUpperCase() : String(existing.author_role || user.role || "USER").toUpperCase();
 
     await env.DB.prepare(`
       UPDATE ${cfg.table}
-      SET category = ?, title = ?, content = ?, hashtags_json = ?, updated_at = ?
+      SET category = ?, title = ?, content = ?, hashtags_json = ?, author_role = ?, updated_at = ?
       WHERE id = ?
-    `).bind(category, title, content, JSON.stringify(hashtags), nowIso, postId).run();
+    `).bind(category, title, content, JSON.stringify(hashtags), editorRole, nowIso, postId).run();
+
+    await notifyAllUsersPostChange(env, boardType, postId, title, user.nickname, editorRole, true);
 
     await writeAuditLog(env, request, user, {
       action: `${boardType.toUpperCase()}_UPDATE`,
       targetType: boardType.toUpperCase(),
       targetId: postId,
-      detail: { beforeTitle: existing.title, afterTitle: title }
+      detail: { beforeTitle: existing.title, afterTitle: title, editorRole }
     });
 
     const updated = await env.DB.prepare(`SELECT * FROM ${cfg.table} WHERE id = ? LIMIT 1`).bind(postId).first();
@@ -849,10 +892,14 @@ async function deleteRichPost(request, env, boardType, postId) {
       return errorResponse("삭제 권한이 없습니다.", 403);
     }
 
-    await env.DB.batch([
+    const stmts = [
       env.DB.prepare(`DELETE FROM ${cfg.commentTable} WHERE ${cfg.fkCol} = ?`).bind(postId),
       env.DB.prepare(`DELETE FROM ${cfg.table} WHERE id = ?`).bind(postId)
-    ]);
+    ];
+    if (boardType === "notice") {
+      stmts.unshift(env.DB.prepare(`DELETE FROM notice_reads WHERE notice_id = ?`).bind(postId));
+    }
+    await env.DB.batch(stmts);
 
     await writeAuditLog(env, request, user, {
       action: `${boardType.toUpperCase()}_DELETE`,
@@ -942,6 +989,7 @@ async function deleteRichComment(request, env, boardType, postId, commentId) {
     return errorResponse("댓글 삭제 중 오류가 발생했습니다.", 500);
   }
 }
+
 async function markNoticeRead(request, env, noticeId) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
@@ -962,11 +1010,11 @@ async function markNoticeRead(request, env, noticeId) {
     `).bind(noticeId, user.id, user.username, user.nickname, user.role, new Date().toISOString()).run();
 
     return json({ success: true, message: "공지사항 읽음 확인이 완료되었습니다." });
-  } catch (error) {
+  } catch {
     return errorResponse("읽음 확인 처리 중 오류가 발생했습니다.", 500);
   }
 }
-   
+
 function isStaffUser(user) {
   return Boolean(user && (isManager(user) || isGM(user)));
 }
@@ -1055,19 +1103,20 @@ async function listStaffGuides(request, env) {
         id: g.id,
         title: g.title,
         content: g.content,
+        authorId: g.author_id,
         authorName: g.author_name,
         authorRole: g.author_role,
         createdAt: g.created_at,
         updatedAt: g.updated_at,
-        readers,
-        hasReadByMe: readers.some((rd) => rd.userId === user.id)
+        hasReadByMe: readers.some((rd) => rd.userId === user.id),
+        readers
       };
     });
 
-    return json({ success: true, canWrite: isStaffUser(user), guides });
+    return json({ success: true, guides });
   } catch (error) {
     console.error("GUIDE 지침 목록 오류:", error);
-    return errorResponse("GUIDE 지침을 불러오지 못했습니다.", 500);
+    return errorResponse("GUIDE 안내 지침을 불러오지 못했습니다.", 500);
   }
 }
 
@@ -1075,36 +1124,34 @@ async function createStaffGuide(request, env) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
-    if (!user || !isStaffUser(user)) {
-      return errorResponse("GUIDE 지침 작성은 MANAGER 및 GM만 가능합니다.", 403);
-    }
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isStaffUser(user)) return errorResponse("GUIDE 지침 작성 권한이 없습니다.", 403);
 
     await ensureStaffGuideTables(env);
     const data = await request.json();
     const title = String(data.title || "").trim();
     const content = String(data.content || "").trim();
+    if (!title || title.length > 200) return errorResponse("지침 제목을 1~200자 이내로 입력해 주세요.");
+    if (!content) return errorResponse("지침 본문을 입력해 주세요.");
 
-    if (!title || title.length > 200) return errorResponse("제목을 1~200자 이내로 입력해 주세요.");
-    if (!content || content.length > 20000) return errorResponse("내용을 1~20,000자 이내로 입력해 주세요.");
-
-    const now = new Date().toISOString();
-    const id = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const guideId = crypto.randomUUID();
 
     await env.DB.prepare(`
       INSERT INTO staff_guides (id, title, content, author_id, author_name, author_role, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(id, title, content, user.id, user.nickname, user.role, now, now).run();
+    `).bind(guideId, title, content, user.id, user.nickname, user.role, nowIso, nowIso).run();
 
     await writeAuditLog(env, request, user, {
       action: "STAFF_GUIDE_CREATE",
       targetType: "STAFF_GUIDE",
-      targetId: id,
+      targetId: guideId,
       detail: { title }
     });
 
-    return json({ success: true, message: "GUIDE 안내 지침이 등록되었습니다." }, 201);
+    return json({ success: true, message: "GUIDE 안내 지침이 등록되었습니다.", id: guideId }, 201);
   } catch (error) {
-    return errorResponse("지침 등록 중 오류가 발생했습니다.", 500);
+    return errorResponse(`GUIDE 지침 등록 오류: ${error.message}`, 500);
   }
 }
 
@@ -1112,20 +1159,22 @@ async function updateStaffGuide(request, env, guideId) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
-    if (!user || !isStaffUser(user)) return errorResponse("수정 권한이 없습니다.", 403);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isStaffUser(user)) return errorResponse("GUIDE 지침 수정 권한이 없습니다.", 403);
 
     await ensureStaffGuideTables(env);
     const existing = await env.DB.prepare(`SELECT * FROM staff_guides WHERE id = ? LIMIT 1`).bind(guideId).first();
     if (!existing) return errorResponse("지침을 찾을 수 없습니다.", 404);
 
     const data = await request.json();
-    const title = String(data.title || "").trim();
-    const content = String(data.content || "").trim();
-    if (!title || !content) return errorResponse("제목과 내용을 모두 입력해 주세요.");
+    const title = String(data.title || existing.title).trim();
+    const content = String(data.content || existing.content).trim();
+    if (!title || !content) return errorResponse("제목과 본문을 모두 입력해 주세요.");
 
+    const nowIso = new Date().toISOString();
     await env.DB.prepare(`
       UPDATE staff_guides SET title = ?, content = ?, updated_at = ? WHERE id = ?
-    `).bind(title, content, new Date().toISOString(), guideId).run();
+    `).bind(title, content, nowIso, guideId).run();
 
     await writeAuditLog(env, request, user, {
       action: "STAFF_GUIDE_UPDATE",
@@ -1134,9 +1183,9 @@ async function updateStaffGuide(request, env, guideId) {
       detail: { beforeTitle: existing.title, afterTitle: title }
     });
 
-    return json({ success: true, message: "지침이 수정되었습니다." });
-  } catch {
-    return errorResponse("지침 수정 중 오류가 발생했습니다.", 500);
+    return json({ success: true, message: "GUIDE 안내 지침이 수정되었습니다." });
+  } catch (error) {
+    return errorResponse(`GUIDE 지침 수정 오류: ${error.message}`, 500);
   }
 }
 
@@ -1144,7 +1193,8 @@ async function deleteStaffGuide(request, env, guideId) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
-    if (!user || !isStaffUser(user)) return errorResponse("삭제 권한이 없습니다.", 403);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isStaffUser(user)) return errorResponse("GUIDE 지침 삭제 권한이 없습니다.", 403);
 
     await ensureStaffGuideTables(env);
     const existing = await env.DB.prepare(`SELECT * FROM staff_guides WHERE id = ? LIMIT 1`).bind(guideId).first();
@@ -1162,9 +1212,9 @@ async function deleteStaffGuide(request, env, guideId) {
       detail: { title: existing.title }
     });
 
-    return json({ success: true, message: "지침이 삭제되었습니다." });
+    return json({ success: true, message: "GUIDE 안내 지침이 삭제되었습니다." });
   } catch {
-    return errorResponse("지침 삭제 중 오류가 발생했습니다.", 500);
+    return errorResponse("GUIDE 지침 삭제 중 오류가 발생했습니다.", 500);
   }
 }
 
@@ -1172,7 +1222,9 @@ async function markStaffGuideRead(request, env, guideId) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
-    if (!user || !canAccessStaffGuide(user)) return errorResponse("권한이 없습니다.", 403);
+    if (!user || !canAccessStaffGuide(user)) {
+      return errorResponse("지침 확인 권한이 없습니다.", 403);
+    }
 
     await ensureStaffGuideTables(env);
     const guide = await env.DB.prepare(`SELECT id FROM staff_guides WHERE id = ? LIMIT 1`).bind(guideId).first();
@@ -1187,1077 +1239,54 @@ async function markStaffGuideRead(request, env, guideId) {
         read_at = excluded.read_at
     `).bind(guideId, user.id, user.username, user.nickname, user.role, new Date().toISOString()).run();
 
-    return json({ success: true, message: "지침 확인(읽음) 처리가 완료되었습니다." });
+    return json({ success: true, message: "지침 확인이 기록되었습니다." });
   } catch {
-    return errorResponse("읽음 확인 처리 중 오류가 발생했습니다.", 500);
+    return errorResponse("지침 확인 기록 중 오류가 발생했습니다.", 500);
   }
 }
 
-async function listAuditLogsByMasterGM(request, env) {
-  try {
-    const user = await getCurrentUser(request, env);
-    if (!user || !isMasterGM(user)) return errorResponse("최초 관리자(HWARIN1824) 전용 기능입니다.", 403);
-    await ensureSupportTables(env);
-    const rows = await env.DB.prepare(`SELECT * FROM audit_logs ORDER BY datetime(created_at) DESC LIMIT 300`).all();
-    return json({
-      success: true,
-      logs: (rows.results || []).map((l) => ({
-        id: l.id,
-        actorName: l.actor_name,
-        actorRole: l.actor_role,
-        action: l.action,
-        targetType: l.target_type,
-        targetId: l.target_id,
-        detail: safeParseJson(l.detail_json, {}),
-        createdAt: l.created_at
-      }))
-    });
-  } catch {
-    return errorResponse("감사 로그를 불러오지 못했습니다.", 500);
-  }
-}
+/* =========================
+   INQUIRIES / CHAT / ARCHIVE / STATS / NOTIFICATIONS / AUDIT
+========================= */
 
-async function deleteAuditLogByMasterGM(request, env, logId) {
+async function listInquiries(request, env) {
   try {
-    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
-    const user = await getCurrentUser(request, env);
-    if (!user || !isMasterGM(user)) return errorResponse("최초 관리자(HWARIN1824) 전용 기능입니다.", 403);
-    await ensureSupportTables(env);
-
-    if (logId === "ALL") await env.DB.prepare(`DELETE FROM audit_logs`).run();
-    else await env.DB.prepare(`DELETE FROM audit_logs WHERE id = ?`).bind(logId).run();
-    return json({ success: true, message: "감사 로그가 삭제되었습니다." });
-  } catch {
-    return errorResponse("감사 로그 삭제 중 오류가 발생했습니다.", 500);
-  }
-}
-
-async function deleteInquiryByMasterGM(request, env, inquiryId) {
-  try {
-    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
-    if (!isMasterGM(user)) return errorResponse("문의 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
 
     await ensureSupportTables(env);
-    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
-    if (!inquiry) return errorResponse("삭제할 문의를 찾을 수 없습니다.", 404);
 
-    if (env.INQUIRY_BUCKET) {
-      try {
-        const msgs = await env.DB.prepare(`SELECT attachments_json FROM inquiry_messages WHERE inquiry_id = ?`).bind(inquiryId).all();
-        const urls = new Set(safeParseJson(inquiry.attachments_json, []));
-        for (const m of msgs.results || []) {
-          for (const u of safeParseJson(m.attachments_json, [])) urls.add(u);
-        }
-        for (const url of urls) {
-          const match = String(url).match(/\/api\/attachments\/([^/?#]+)/);
-          if (match && match[1]) await env.INQUIRY_BUCKET.delete(decodeURIComponent(match[1]));
-        }
-      } catch {}
-    }
-
-    await env.DB.batch([
-      env.DB.prepare(`DELETE FROM inquiry_messages WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiry_collaborators WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiry_reports WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiry_archives WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM notifications WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiries WHERE id = ?`).bind(inquiryId)
-    ]);
-
-    await writeAuditLog(env, request, user, {
-      action: "INQUIRY_MASTER_DELETE",
-      targetType: "INQUIRY",
-      targetId: inquiryId,
-      detail: { authorGamertag: inquiry.author_gamertag, title: inquiry.title }
-    });
-
-    return json({ success: true, message: "문의 및 관련 기록이 영구 삭제되었습니다." });
-  } catch {
-    return errorResponse("문의 삭제 중 오류가 발생했습니다.", 500);
-  }
-}
-
-export default {
-  async fetch(request, env) {
     const url = new URL(request.url);
-    const path = url.pathname;
-    const method = request.method;
-
-    if (path === "/api/send-code") return method === "POST" ? sendVerificationCode(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/verify-code") return method === "POST" ? verifyEmailCode(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/register") return method === "POST" ? registerUser(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/login") return method === "POST" ? loginUser(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/profile/nickname") return method === "POST" ? changeNickname(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/me") return method === "GET" ? checkSession(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/logout") return method === "POST" ? logoutUser(request, env) : errorResponse("Method not allowed", 405);
-
-    const publicProfileMatch = path.match(/^\/api\/members\/([a-f0-9-]+)$/i);
-    if (publicProfileMatch) return method === "GET" ? getPublicMemberProfile(request, env, publicProfileMatch[1]) : errorResponse("Method not allowed", 405);
-    if (path === "/api/admin/members") return method === "GET" ? getMemberList(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/admin/members/role") return method === "POST" ? changeMemberRole(request, env) : errorResponse("Method not allowed", 405);
-
-    const memberDeleteMatch = path.match(/^\/api\/admin\/members\/([a-f0-9-]+)$/i);
-    if (memberDeleteMatch) return method === "DELETE" ? deleteMemberByMasterGM(request, env, memberDeleteMatch[1]) : errorResponse("Method not allowed", 405);
-
-
-    // 게시판 통합 라우팅 (공지사항 · 이벤트 · 유저소통 + 공지 읽음 체크)
-    const boardRouteMatch = path.match(/^\/api\/(notices|events|community)(?:\/([a-f0-9-]+)(?:\/(comments|read)(?:\/([a-f0-9-]+))?)?)?$/i);
-    if (boardRouteMatch) {
-      const [, rawBoard, postId, sub, commentId] = boardRouteMatch;
-      const bType = rawBoard === "notices" ? "notice" : rawBoard === "events" ? "event" : "community";
-      if (!postId) {
-        if (method === "GET") return listRichPosts(request, env, bType);
-        if (method === "POST") return createRichPost(request, env, bType);
-        return errorResponse("Method not allowed", 405);
-      }
-      if (!sub) {
-        if (method === "PUT") return updateRichPost(request, env, bType, postId);
-        if (method === "DELETE") return deleteRichPost(request, env, bType, postId);
-        return errorResponse("Method not allowed", 405);
-      }
-      if (sub === "read" && bType === "notice" && method === "POST") {
-        return markNoticeRead(request, env, postId);
-      }
-      if (sub === "comments" && !commentId) {
-        if (method === "GET") return listRichComments(request, env, bType, postId);
-        if (method === "POST") return createRichComment(request, env, bType, postId);
-        return errorResponse("Method not allowed", 405);
-      }
-      if (sub === "comments" && commentId && method === "DELETE") {
-        return deleteRichComment(request, env, bType, postId, commentId);
-      }
-      return errorResponse("Method not allowed", 405);
-    }
-
-    // GUIDE 안내 지침 라우팅
-    if (path === "/api/staff-guides") {
-      if (method === "GET") return listStaffGuides(request, env);
-      if (method === "POST") return createStaffGuide(request, env);
-      return errorResponse("Method not allowed", 405);
-    }
-    const staffGuideMatch = path.match(/^\/api\/staff-guides\/([a-f0-9-]+)(?:\/(read))?$/i);
-    if (staffGuideMatch) {
-      const [, guideId, sub] = staffGuideMatch;
-      if (!sub && method === "PUT") return updateStaffGuide(request, env, guideId);
-      if (!sub && method === "DELETE") return deleteStaffGuide(request, env, guideId);
-      if (sub === "read" && method === "POST") return markStaffGuideRead(request, env, guideId);
-      return errorResponse("Method not allowed", 405);
-    }
-
-    // 감사 로그 라우팅 (HWARIN1824 전용)
-    if (path === "/api/audit-logs") {
-      if (method === "GET") return listAuditLogsByMasterGM(request, env);
-      if (method === "DELETE") return deleteAuditLogByMasterGM(request, env, "ALL");
-      return errorResponse("Method not allowed", 405);
-    }
-    const auditMatch = path.match(/^\/api\/audit-logs\/([a-f0-9-]+)$/i);
-    if (auditMatch) return method === "DELETE" ? deleteAuditLogByMasterGM(request, env, auditMatch[1]) : errorResponse("Method not allowed", 405);
-
-    // 문의 및 첨부파일 라우팅
-    if (path === "/api/inquiries") {
-      if (method === "GET") return listInquiries(request, env);
-      if (method === "POST") return createInquiry(request, env);
-      return errorResponse("Method not allowed", 405);
-    }
-    const inquirySubMatch = path.match(/^\/api\/inquiries\/([a-f0-9-]+)(?:\/(messages|claim|call-gm|complete))?$/i);
-    if (inquirySubMatch) {
-      const [, inquiryId, sub] = inquirySubMatch;
-      if (!sub && method === "GET") return getInquiryDetail(request, env, inquiryId);
-      if (!sub && method === "DELETE") return deleteInquiryByMasterGM(request, env, inquiryId);
-      if (sub === "messages" && method === "GET") return getInquiryMessages(request, env, inquiryId);
-      if (sub === "messages" && method === "POST") return postInquiryMessage(request, env, inquiryId);
-      if (sub === "claim" && method === "POST") return claimInquiry(request, env, inquiryId);
-      if (sub === "call-gm" && method === "POST") return callGMForInquiry(request, env, inquiryId);
-      if (sub === "complete" && method === "POST") return completeInquiryDirectlyByGM(request, env, inquiryId);
-      return errorResponse("Method not allowed", 405);
-    }
-
-    if (path === "/api/archives") return method === "GET" ? listArchives(request, env) : errorResponse("Method not allowed", 405);
-    const archiveDeleteMatch = path.match(/^\/api\/archives\/([^/]+)$/);
-    if (archiveDeleteMatch) return method === "DELETE" ? deleteArchiveByMasterGM(request, env, archiveDeleteMatch[1]) : errorResponse("Method not allowed", 405);
-
-    if (path === "/api/stats/monthly") return method === "GET" ? getMonthlyStats(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/notifications") return method === "GET" ? listNotifications(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/notifications/read") return method === "POST" ? markNotificationRead(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/push/subscribe") return method === "POST" ? subscribePush(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/upload/inquiry-image") return method === "POST" ? uploadInquiryImage(request, env) : errorResponse("Method not allowed", 405);
-
-    const attachmentMatch = path.match(/^\/api\/attachments\/([^/]+)$/);
-    if (attachmentMatch) return method === "GET" ? getInquiryAttachment(request, env, attachmentMatch[1]) : errorResponse("Method not allowed", 405);
-
-    if (path === "/api" || path.startsWith("/api/")) return errorResponse("API endpoint not found", 404);
-    if (!env.ASSETS) return new Response("ASSETS 바인딩이 연결되지 않았습니다.", { status: 500 });
-    return env.ASSETS.fetch(request);
-  }
-};
-
-/* =========================
-   EMAIL SYSTEM
-========================= */
-
-async function sendEmail(env, { to, subject, body }) {
-  if (!env.MAIL_API_URL || !env.MAIL_API_SECRET) {
-    throw new Error("메일 환경변수(MAIL_API_URL 또는 SECRET)가 설정되지 않았습니다.");
-  }
-
-  const response = await fetch(env.MAIL_API_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      key: env.MAIL_API_SECRET,
-      to,
-      subject,
-      body
-    }),
-    redirect: "follow"
-  });
-
-  const text = await response.text();
-
-  if (!response.ok) {
-    throw new Error(`메일 서버 응답 오류 (${response.status}): ${text.slice(0, 80)}`);
-  }
-
-  let result = {};
-  try {
-    result = JSON.parse(text);
-  } catch {
-    throw new Error("메일 서버가 올바른 JSON을 반환하지 않았습니다.");
-  }
-
-  if (result.success === false || result.error) {
-    throw new Error(result.error || result.message || "메일 발송 거부됨");
-  }
-
-  return true;
-}
-
-async function sendVerificationCode(request, env) {
-  try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
-    const data = await request.json();
-    const email = String(data.email || "").trim().toLowerCase();
-    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-    if (!emailPattern.test(email) || email.length > 254) {
-      return errorResponse("올바른 이메일 주소를 입력해 주세요.");
-    }
-
-    const existingEmail = await env.DB.prepare(`
-      SELECT id
-      FROM users
-      WHERE email = ? COLLATE NOCASE
-      LIMIT 1
-    `)
-      .bind(email)
-      .first();
-
-    if (existingEmail) {
-      return errorResponse("이미 가입된 이메일 주소입니다.", 409);
-    }
-
-    await ensureVerificationTable(env);
-
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-
-    await env.DB.prepare(`
-      INSERT INTO email_verifications (email, code, verified, expires_at)
-      VALUES (?, ?, 0, ?)
-      ON CONFLICT(email) DO UPDATE SET
-        code = excluded.code,
-        verified = 0,
-        expires_at = excluded.expires_at
-    `)
-      .bind(email, code, expiresAt)
-      .run();
-
-    await sendEmail(env, {
-      to: email,
-      subject: "[셀레리아] 회원가입 이메일 인증번호 안내",
-      body:
-        `안녕하세요. 셀레리아입니다.\n\n` +
-        `회원가입 인증번호는 [${code}] 입니다.\n` +
-        `5분 이내에 회원가입 창에 입력해 주세요.`
-    });
-
-    return json({
-      success: true,
-      message: "인증번호를 보냈습니다."
-    });
-  } catch (error) {
-    console.error("인증번호 발송 오류:", error);
-    return errorResponse(`발송 실패: ${error.message}`, 500);
-  }
-}
-
-async function verifyEmailCode(request, env) {
-  try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
-    const data = await request.json();
-    const email = String(data.email || "").trim().toLowerCase();
-    const code = String(data.code || "").trim();
-
-    if (!email || !code) {
-      return errorResponse("이메일과 인증번호를 입력해 주세요.");
-    }
-
-    if (!/^\d{6}$/.test(code)) {
-      return errorResponse("인증번호는 6자리 숫자만 입력해 주세요.");
-    }
-
-    await ensureVerificationTable(env);
-
-    const record = await env.DB.prepare(`
-      SELECT code, expires_at
-      FROM email_verifications
-      WHERE email = ?
-      LIMIT 1
-    `)
-      .bind(email)
-      .first();
-
-    if (!record) {
-      return errorResponse("인증번호 발송 내역이 없습니다. 다시 요청해 주세요.");
-    }
-
-    if (new Date(record.expires_at) < new Date()) {
-      return errorResponse("인증 시간이 만료되었습니다. 인증번호를 다시 받아주세요.");
-    }
-
-    if (record.code !== code) {
-      return errorResponse("인증번호가 일치하지 않습니다.");
-    }
-
-    const extendedExpires = new Date(Date.now() + 30 * 60 * 1000).toISOString();
-
-    await env.DB.prepare(`
-      UPDATE email_verifications
-      SET verified = 1, expires_at = ?
-      WHERE email = ?
-    `)
-      .bind(extendedExpires, email)
-      .run();
-
-    return json({
-      success: true,
-      message: "인증이 완료되었습니다."
-    });
-  } catch (error) {
-    console.error("인증번호 확인 오류:", error);
-    return errorResponse("인증 확인 중 오류가 발생했습니다.", 500);
-  }
-}
-
-/* =========================
-   PASSWORD & TOKEN SYSTEM
-========================= */
-
-function toBase64(bytes) {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function fromBase64(value) {
-  return Uint8Array.from(
-    atob(value),
-    char => char.charCodeAt(0)
-  );
-}
-
-async function hashPassword(password) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"]
-  );
-  const hash = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      salt,
-      iterations: 100000,
-      hash: "SHA-256"
-    },
-    key,
-    256
-  );
-
-  return [
-    "pbkdf2_sha256",
-    "100000",
-    toBase64(salt),
-    toBase64(new Uint8Array(hash))
-  ].join("$");
-}
-
-async function verifyPassword(password, storedHash) {
-  try {
-    if (typeof storedHash !== "string") return false;
-    const parts = storedHash.split("$");
-    if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256" || parts[1] !== "100000") {
-      return false;
-    }
-
-    const salt = fromBase64(parts[2]);
-    const originalHash = fromBase64(parts[3]);
-    if (salt.length !== 16 || originalHash.length !== 32) return false;
-
-    const key = await crypto.subtle.importKey(
-      "raw",
-      new TextEncoder().encode(password),
-      "PBKDF2",
-      false,
-      ["deriveBits"]
-    );
-    const result = await crypto.subtle.deriveBits(
-      {
-        name: "PBKDF2",
-        salt,
-        iterations: 100000,
-        hash: "SHA-256"
-      },
-      key,
-      256
-    );
-    const newHash = new Uint8Array(result);
-
-    let difference = 0;
-    for (let i = 0; i < originalHash.length; i++) {
-      difference |= originalHash[i] ^ newHash[i];
-    }
-    return difference === 0;
-  } catch {
-    return false;
-  }
-}
-
-function createSessionToken() {
-  return toBase64(crypto.getRandomValues(new Uint8Array(32)))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=/g, "");
-}
-
-async function hashToken(token) {
-  const result = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(token)
-  );
-  return toBase64(new Uint8Array(result));
-}
-
-function getCookie(request, name) {
-  const cookieHeader = request.headers.get("Cookie") || "";
-  for (const cookie of cookieHeader.split(";")) {
-    const separator = cookie.indexOf("=");
-    if (separator === -1) continue;
-    const key = cookie.slice(0, separator).trim();
-    const value = cookie.slice(separator + 1).trim();
-    if (key === name) return value;
-  }
-  return null;
-}
-
-function createSessionCookie(token) {
-  return [
-    `${SESSION_COOKIE}=${token}`,
-    "HttpOnly",
-    "Secure",
-    "SameSite=Lax",
-    "Path=/",
-    `Max-Age=${SESSION_DURATION}`
-  ].join("; ");
-}
-
-function clearSessionCookie() {
-  return [
-    `${SESSION_COOKIE}=`,
-    "HttpOnly",
-    "Secure",
-    "SameSite=Lax",
-    "Path=/",
-    "Max-Age=0"
-  ].join("; ");
-}
-
-async function recordLogin(env, request, identifier, userId, status) {
-  await env.DB.prepare(`
-    INSERT INTO login_logs (
-      id,
-      user_id,
-      email,
-      status,
-      ip_address,
-      user_agent
-    )
-    VALUES (?, ?, ?, ?, ?, ?)
-  `)
-    .bind(
-      crypto.randomUUID(),
-      userId,
-      identifier,
-      status,
-      request.headers.get("CF-Connecting-IP"),
-      request.headers.get("User-Agent")
-    )
-    .run();
-}
-
-function validateUsername(username) {
-  const length = Array.from(username).length;
-  return (
-    length >= 1 &&
-    length <= 20 &&
-    !/[\u0000-\u001F\u007F\s]/.test(username)
-  );
-}
-
-function validateNickname(nickname) {
-  return (
-    /^[가-힣0-9]{1,10}$/.test(nickname) ||
-    /^[A-Za-z0-9]{1,20}$/.test(nickname)
-  );
-}
-
-async function registerUser(request, env) {
-  try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
-    const data = await request.json();
-    const email = String(data.email || "").trim().toLowerCase();
-    const username = String(data.username || "").trim();
-    const nickname = String(data.nickname || "").trim();
-    const password = String(data.password || "");
-    const passwordConfirm = String(data.passwordConfirm || "");
-    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-    if (!emailPattern.test(email) || email.length > 254) {
-      return errorResponse("올바른 이메일 주소를 입력해 주세요.");
-    }
-
-    await ensureVerificationTable(env);
-    const verification = await env.DB.prepare(`
-      SELECT verified, expires_at
-      FROM email_verifications
-      WHERE email = ?
-      LIMIT 1
-    `)
-      .bind(email)
-      .first();
-
-    if (
-      !verification ||
-      verification.verified !== 1 ||
-      new Date(verification.expires_at) < new Date()
-    ) {
-      return errorResponse("이메일 인증을 먼저 완료해 주세요.");
-    }
-
-    if (!validateUsername(username)) {
-      return errorResponse("게이머태그는 1~20자로 입력해 주세요.");
-    }
-
-    if (!validateNickname(nickname)) {
-      return errorResponse("닉네임은 한글 10자 또는 영문 20자 이내로 입력해 주세요. 숫자를 함께 사용할 수 있습니다.");
-    }
-
-    if (password.length < 8 || password.length > 128) {
-      return errorResponse("비밀번호는 8~128자로 입력해 주세요.");
-    }
-
-    if (password !== passwordConfirm) {
-      return errorResponse("비밀번호가 일치하지 않습니다.");
-    }
-
-    const existingEmail = await env.DB.prepare(`
-      SELECT id FROM users WHERE email = ? COLLATE NOCASE LIMIT 1
-    `).bind(email).first();
-    if (existingEmail) {
-      return errorResponse("이미 가입된 이메일 주소입니다.", 409);
-    }
-
-    const existingUsername = await env.DB.prepare(`
-      SELECT id FROM users WHERE username = ? COLLATE NOCASE LIMIT 1
-    `).bind(username).first();
-    if (existingUsername) {
-      return errorResponse("이미 사용 중인 게이머태그입니다.", 409);
-    }
-
-    const existingNickname = await env.DB.prepare(`
-      SELECT id FROM users WHERE nickname = ? COLLATE NOCASE LIMIT 1
-    `).bind(nickname).first();
-    if (existingNickname) {
-      return errorResponse("이미 사용 중인 닉네임입니다.", 409);
-    }
-
-    const passwordHash = await hashPassword(password);
-    const userId = crypto.randomUUID();
-
-    await env.DB.prepare(`
-      INSERT INTO users (
-        id,
-        email,
-        username,
-        nickname,
-        password_hash,
-        role
-      )
-      VALUES (?, ?, ?, ?, ?, 'USER')
-    `)
-      .bind(userId, email, username, nickname, passwordHash)
-      .run();
-
-    await env.DB.prepare(`
-      DELETE FROM email_verifications WHERE email = ?
-    `).bind(email).run();
-
-    return json({
-      success: true,
-      message: "회원가입이 완료되었습니다."
-    }, 201);
-  } catch (error) {
-    console.error("회원가입 오류:", error);
-    if (error.message && error.message.includes("UNIQUE")) {
-      return errorResponse("이미 사용 중인 이메일, 게이머태그 또는 닉네임입니다.", 409);
-    }
-    return errorResponse("회원가입 처리 중 오류가 발생했습니다.", 500);
-  }
-}
-
-async function loginUser(request, env) {
-  try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
-    const data = await request.json();
-    const username = String(data.username || "").trim();
-    const password = String(data.password || "");
-
-    if (!validateUsername(username) || password.length < 8 || password.length > 128) {
-      return errorResponse("아이디 또는 비밀번호를 확인해 주세요.");
-    }
-
-    const user = await env.DB.prepare(`
-      SELECT id, username, email, password_hash
-      FROM users
-      WHERE username = ? COLLATE NOCASE
-      LIMIT 1
-    `).bind(username).first();
-
-    if (!user) {
-      await hashPassword(password);
-      await recordLogin(env, request, username, null, "failure");
-      return errorResponse("아이디 또는 비밀번호가 올바르지 않습니다.", 401);
-    }
-
-    const passwordValid = await verifyPassword(password, user.password_hash);
-    if (!passwordValid) {
-      await recordLogin(env, request, user.email, user.id, "failure");
-      return errorResponse("아이디 또는 비밀번호가 올바르지 않습니다.", 401);
-    }
-
-    const token = createSessionToken();
-    const tokenHash = await hashToken(token);
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + SESSION_DURATION * 1000).toISOString();
-
-    await env.DB.prepare(`
-      INSERT INTO sessions (
-        id,
-        user_id,
-        token_hash,
-        expires_at,
-        last_seen_at
-      )
-      VALUES (?, ?, ?, ?, ?)
-    `)
-      .bind(crypto.randomUUID(), user.id, tokenHash, expiresAt, now.toISOString())
-      .run();
-
-    await recordLogin(env, request, user.email, user.id, "success");
-
-    return json({
-      success: true,
-      message: "로그인되었습니다.",
-      user: {
-        id: user.id,
-        username: user.username
-      }
-    }, 200, {
-      "Set-Cookie": createSessionCookie(token)
-    });
-  } catch (error) {
-    console.error("로그인 오류:", error);
-    return errorResponse("로그인 처리 중 오류가 발생했습니다.", 500);
-  }
-}
-
-async function getCurrentUser(request, env) {
-  const token = getCookie(request, SESSION_COOKIE);
-  if (!token) return null;
-
-  const tokenHash = await hashToken(token);
-  const now = new Date().toISOString();
-
-  const session = await env.DB.prepare(`
-    SELECT
-      sessions.id AS session_id,
-      users.id AS user_id,
-      users.username AS username,
-      users.nickname AS nickname,
-      users.email AS email,
-      users.role AS role,
-      users.created_at AS created_at
-    FROM sessions
-    INNER JOIN users
-      ON users.id = sessions.user_id
-    WHERE sessions.token_hash = ?
-      AND sessions.revoked_at IS NULL
-      AND sessions.expires_at > ?
-    LIMIT 1
-  `)
-    .bind(tokenHash, now)
-    .first();
-
-  if (!session) return null;
-
-  await env.DB.prepare(`
-    UPDATE sessions
-    SET last_seen_at = ?
-    WHERE id = ?
-  `).bind(now, session.session_id).run();
-
-  const tempUser = {
-    id: session.user_id,
-    username: session.username,
-    role: normalizeRole(session.role)
-  };
-  const role = isMasterGM(tempUser) ? "GM" : tempUser.role;
-
-  await ensureSupportTables(env);
-  const statsPerm = await env.DB.prepare(`
-    SELECT user_id FROM stats_view_permissions WHERE user_id = ? LIMIT 1
-  `).bind(session.user_id).first();
-
-  const user = {
-    id: session.user_id,
-    username: session.username,
-    nickname: session.nickname || session.username,
-    email: session.email,
-    role,
-    roleName: ROLE_NAMES[role],
-    createdAt: session.created_at
-  };
-
-  const master = isMasterGM(user);
-  return {
-    ...user,
-    isMasterGM: master,
-    canManageRoles: canManageRoles(user),
-    canViewStats: role === "GM" || master || Boolean(statsPerm),
-    canViewArchive: role === "GM" || master
-  };
-}
-
-async function checkSession(request, env) {
-  try {
-    const user = await getCurrentUser(request, env);
-    if (!user) {
-      return json({ success: true, loggedIn: false });
-    }
-    return json({ success: true, loggedIn: true, user });
-  } catch (error) {
-    console.error("세션 확인 오류:", error);
-    return errorResponse("로그인 상태를 확인할 수 없습니다.", 500);
-  }
-}
-
-async function logoutUser(request, env) {
-  try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
-    const token = getCookie(request, SESSION_COOKIE);
-    if (token) {
-      const tokenHash = await hashToken(token);
-      await env.DB.prepare(`
-        UPDATE sessions
-        SET revoked_at = ?
-        WHERE token_hash = ?
-          AND revoked_at IS NULL
-      `).bind(new Date().toISOString(), tokenHash).run();
-    }
-
-    return json({
-      success: true,
-      message: "로그아웃되었습니다."
-    }, 200, {
-      "Set-Cookie": clearSessionCookie()
-    });
-  } catch (error) {
-    console.error("로그아웃 오류:", error);
-    return errorResponse("로그아웃 처리 중 오류가 발생했습니다.", 500);
-  }
-}
-
-async function getMemberList(request, env) {
-  try {
-    const actor = await getCurrentUser(request, env);
-    if (!actor) return errorResponse("로그인이 필요합니다.", 401);
-    if (!canManageRoles(actor)) return errorResponse("회원 관리 권한이 없습니다.", 403);
-
-    const result = await env.DB.prepare(`
-      SELECT id, username, nickname, email, role, created_at
-      FROM users
-      ORDER BY created_at DESC
+    const rawType = url.searchParams.get("type");
+    const filterType = rawType ? normalizeInquiryType(rawType) : null;
+
+    const rows = await env.DB.prepare(`
+      SELECT *
+      FROM inquiries
+      WHERE status != 'ARCHIVED'
+      ORDER BY datetime(created_at) DESC, rowid DESC
       LIMIT 200
     `).all();
 
-    const members = (result.results || []).map(member => {
-      const role = isMasterGM(member) ? "GM" : normalizeRole(member.role);
-      return {
-        id: member.id,
-        username: member.username,
-        nickname: member.nickname || member.username,
-        email: member.email,
-        role,
-        roleName: ROLE_NAMES[role],
-        isMasterGM: isMasterGM(member),
-        createdAt: member.created_at
-      };
-    });
+    const result = [];
+    for (const row of rows.results || []) {
+      if (filterType && row.inquiry_type !== filterType) continue;
+      const allowed = await canViewInquiry(env, user, row);
+      if (!allowed) continue;
 
-    return json({ success: true, members });
+      const collab = isManager(user)
+        ? await getCollaboratorRecord(env, row.id, user.id)
+        : null;
+
+      result.push(formatInquiryForRole(user, row, collab));
+    }
+
+    return json({ success: true, inquiries: result });
   } catch (error) {
-    console.error("회원 목록 오류:", error);
-    return errorResponse("회원 목록을 불러오지 못했습니다.", 500);
+    console.error("문의 목록 조회 오류:", error);
+    return errorResponse("문의 목록을 불러오지 못했습니다.", 500);
   }
 }
-
-async function getPublicMemberProfile(request, env, userId) {
-  try {
-    const actor = await getCurrentUser(request, env);
-    if (!actor) return errorResponse("로그인이 필요합니다.", 401);
-    if (!userId) return errorResponse("회원 정보가 필요합니다.");
-
-    const member = await env.DB.prepare(`
-      SELECT id, username, nickname, role, created_at
-      FROM users
-      WHERE id = ?
-      LIMIT 1
-    `).bind(userId).first();
-
-    if (!member) return errorResponse("회원을 찾을 수 없습니다.", 404);
-
-    const role = isMasterGM(member) ? "GM" : normalizeRole(member.role);
-    return json({
-      success: true,
-      member: {
-        id: member.id,
-        username: member.username,
-        nickname: member.nickname || member.username,
-        role,
-        roleName: ROLE_NAMES[role],
-        createdAt: member.created_at
-      }
-    });
-  } catch (error) {
-    console.error("공개 프로필 조회 오류:", error);
-    return errorResponse("회원 프로필을 불러오지 못했습니다.", 500);
-  }
-}
-
-async function changeMemberRole(request, env) {
-  try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
-    const actor = await getCurrentUser(request, env);
-    if (!actor) return errorResponse("로그인이 필요합니다.", 401);
-    if (!canManageRoles(actor)) return errorResponse("권한 변경 권한이 없습니다.", 403);
-
-    const data = await request.json();
-    const targetId = String(data.userId || "").trim();
-    const newRole = String(data.role || "").toUpperCase();
-
-    if (!targetId || !ROLES.includes(newRole)) {
-      return errorResponse("올바른 회원 또는 권한을 선택해 주세요.");
-    }
-
-    const target = await env.DB.prepare(`
-      SELECT id, username, role
-      FROM users
-      WHERE id = ?
-      LIMIT 1
-    `).bind(targetId).first();
-
-    if (!target) return errorResponse("회원을 찾을 수 없습니다.", 404);
-
-    const oldRole = normalizeRole(target.role);
-    const actorIsMaster = isMasterGM(actor);
-    const targetIsMaster = isMasterGM(target);
-
-    if (targetIsMaster) {
-      return errorResponse("최초 관리자의 권한은 변경할 수 없습니다.", 403);
-    }
-    if (newRole === "GM" && !actorIsMaster) {
-      return errorResponse("GM 권한은 최초 관리자만 부여할 수 있습니다.", 403);
-    }
-    if (oldRole === "GM" && !actorIsMaster) {
-      return errorResponse("다른 GM의 권한을 변경하거나 회수할 수 없습니다. 최초 관리자만 가능합니다.", 403);
-    }
-
-    if (oldRole === newRole) {
-      return json({
-        success: true,
-        message: "이미 동일한 권한입니다.",
-        user: {
-          id: targetId,
-          username: target.username,
-          role: newRole,
-          roleName: ROLE_NAMES[newRole]
-        }
-      });
-    }
-    await env.DB.prepare(`
-      UPDATE users
-      SET role = ?, updated_at = ?
-      WHERE id = ?
-    `).bind(newRole, new Date().toISOString(), targetId).run();
-
-    await writeAuditLog(env, request, actor, {
-      action: "ROLE_CHANGE",
-      targetType: "USER",
-      targetId,
-      detail: {
-        targetUsername: target.username,
-        oldRole,
-        newRole
-      }
-    });
-
-    return json({
-      success: true,
-      message: "회원 권한이 변경되었습니다.",
-      user: {
-        id: targetId,
-        username: target.username,
-        role: newRole,
-        roleName: ROLE_NAMES[newRole]
-      }
-    });
-  } catch (error) {
-    console.error("권한 변경 오류:", error);
-    return errorResponse("회원 권한 변경에 실패했습니다.", 500);
-  }
-}
-
-async function deleteMemberByMasterGM(request, env, targetUserId) {
-  try {
-    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
-    const actor = await getCurrentUser(request, env);
-    if (!actor) return errorResponse("로그인이 필요합니다.", 401);
-    if (!isMasterGM(actor)) return errorResponse("회원 정보 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
-
-    const targetId = String(targetUserId || "").trim();
-    const target = await env.DB.prepare(`SELECT id, username, nickname, role FROM users WHERE id = ? LIMIT 1`).bind(targetId).first();
-    if (!target) return errorResponse("회원을 찾을 수 없습니다.", 404);
-    if (isMasterGM(target) || target.id === actor.id) return errorResponse("최초 관리자 본인의 계정은 삭제할 수 없습니다.", 403);
-
-    await ensureSupportTables(env);
-    await env.DB.batch([
-      env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(targetId),
-      env.DB.prepare(`DELETE FROM notifications WHERE recipient_id = ?`).bind(targetId),
-      env.DB.prepare(`DELETE FROM push_subscriptions WHERE user_id = ?`).bind(targetId),
-      env.DB.prepare(`DELETE FROM stats_view_permissions WHERE user_id = ?`).bind(targetId),
-      env.DB.prepare(`DELETE FROM users WHERE id = ?`).bind(targetId)
-    ]);
-
-    await writeAuditLog(env, request, actor, {
-      action: "USER_MASTER_DELETE",
-      targetType: "USER",
-      targetId,
-      detail: { deletedUsername: target.username, deletedNickname: target.nickname, deletedRole: target.role }
-    });
-
-    return json({ success: true, message: `회원 [${target.nickname} (${target.username})] 계정이 영구 삭제되었습니다.` });
-  } catch (error) {
-    return errorResponse("회원 정보 삭제 중 오류가 발생했습니다.", 500);
-  }
-}
-
-async function changeNickname(request, env) {
-  try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
-    const user = await getCurrentUser(request, env);
-    if (!user) return errorResponse("로그인이 필요합니다.", 401);
-
-    const data = await request.json();
-    const nickname = String(data.nickname || "").trim();
-
-    if (!validateNickname(nickname)) {
-      return errorResponse("닉네임은 한글 10자 또는 영문 20자 이내로 입력해 주세요. 숫자를 함께 사용할 수 있습니다.");
-    }
-
-    const existingNickname = await env.DB.prepare(`
-      SELECT id
-      FROM users
-      WHERE nickname = ? COLLATE NOCASE
-        AND id != ?
-      LIMIT 1
-    `).bind(nickname, user.id).first();
-
-    if (existingNickname) {
-      return errorResponse("이미 사용 중인 닉네임입니다.", 409);
-    }
-
-    await env.DB.prepare(`
-      UPDATE users
-      SET nickname = ?, updated_at = ?
-      WHERE id = ?
-    `).bind(nickname, new Date().toISOString(), user.id).run();
-
-    return json({
-      success: true,
-      message: "닉네임이 변경되었습니다.",
-      user: {
-        id: user.id,
-        username: user.username,
-        nickname
-      }
-    });
-  } catch (error) {
-    console.error("닉네임 변경 오류:", error);
-    if (error.message && error.message.includes("UNIQUE")) {
-      return errorResponse("이미 사용 중인 닉네임입니다.", 409);
-    }
-    return errorResponse("닉네임 변경에 실패했습니다.", 500);
-  }
-}
-
-/* =========================
-   INQUIRY & CHAT SYSTEM
-========================= */
 
 async function createInquiry(request, env) {
   try {
@@ -2271,161 +1300,98 @@ async function createInquiry(request, env) {
     await ensureSupportTables(env);
 
     const data = await request.json();
-    const inquiryType = normalizeInquiryType(data.inquiryType || data.type);
-    const content = String(data.content || "").trim();
-    const customTitle = String(data.title || "").trim();
-    const attachments = Array.isArray(data.attachments) ? data.attachments.slice(0, 10) : [];
-
-    if (!inquiryType || !INQUIRY_TYPES.includes(inquiryType)) {
-      return errorResponse("올바른 문의 유형(기타, 복구, 이벤트, 공지, 버그, 캐시)을 선택해 주세요.");
+    const inquiryType = normalizeInquiryType(data.inquiryType || data.category || data.type);
+    if (!inquiryType) {
+      return errorResponse("올바른 문의 유형을 선택해 주세요. (기타, 복구, 이벤트, 공지, 버그, 캐시)");
     }
 
-    if (!content || content.length > 10000) {
-      return errorResponse("문의 내용을 1~10,000자 이내로 입력해 주세요.");
+    const content = String(data.content || data.message || "").trim();
+    if (!content) {
+      return errorResponse("문의 내용을 입력해 주세요.");
+    }
+    if (content.length > 5000) {
+      return errorResponse("문의 내용은 5,000자 이내로 입력해 주세요.");
     }
 
-    const now = new Date().toISOString();
+    const attachments = Array.isArray(data.attachments)
+      ? data.attachments.filter((u) => typeof u === "string" && u.trim()).slice(0, 10)
+      : [];
+
+    const nowIso = new Date().toISOString();
     const inquiryId = crypto.randomUUID();
-    const gamertag = user.username;
-    const title = customTitle || formatInquiryTitle(inquiryType, gamertag);
+    const msgId = crypto.randomUUID();
+    const title = formatInquiryTitle(inquiryType, user.username);
 
-    await env.DB.prepare(`
-      INSERT INTO inquiries (
-        id,
-        author_id,
-        author_gamertag,
-        author_nickname,
-        inquiry_type,
-        title,
-        content,
-        attachments_json,
-        status,
-        handling_mode,
-        primary_handler_id,
-        primary_handler_role,
-        primary_handler_name,
-        gm_handler_id,
-        gm_handler_name,
-        created_at,
-        updated_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UNASSIGNED', 'UNASSIGNED', NULL, NULL, NULL, NULL, NULL, ?, ?)
-    `)
-      .bind(
+    await env.DB.batch([
+      env.DB.prepare(`
+        INSERT INTO inquiries (
+          id, author_id, author_gamertag, author_nickname,
+          inquiry_type, title, content, attachments_json,
+          status, handling_mode, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UNASSIGNED', 'UNASSIGNED', ?, ?)
+      `).bind(
         inquiryId,
         user.id,
-        gamertag,
+        user.username,
         user.nickname,
         inquiryType,
         title,
         content,
         JSON.stringify(attachments),
-        now,
-        now
-      )
-      .run();
-
-    await env.DB.prepare(`
-      INSERT INTO inquiry_messages (
-        id,
-        inquiry_id,
-        sender_id,
-        sender_gamertag,
-        sender_nickname,
-        sender_role,
-        message,
-        attachments_json,
-        created_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-      .bind(
-        crypto.randomUUID(),
+        nowIso,
+        nowIso
+      ),
+      env.DB.prepare(`
+        INSERT INTO inquiry_messages (
+          id, inquiry_id, sender_id, sender_gamertag,
+          sender_nickname, sender_role, message, attachments_json, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        msgId,
         inquiryId,
         user.id,
-        gamertag,
+        user.username,
         user.nickname,
         user.role,
         content,
         JSON.stringify(attachments),
-        now
+        nowIso
       )
-      .run();
+    ]);
 
     const gmIds = await getAllGMIds(env);
     const managerIds = await getManagerIdsForType(env, inquiryType);
-    const recipients = [...new Set([...gmIds, ...managerIds])].filter((id) => id !== user.id);
+    const recipients = [...new Set([...gmIds, ...managerIds])];
 
     await createNotificationsForUsers(env, recipients, {
       category: "NEW_INQUIRY",
-      title: `신규 [${INQUIRY_TYPE_LABELS[inquiryType]}] 미처리 문의`,
-      body: `${gamertag}님이 [${INQUIRY_TYPE_LABELS[inquiryType]}] 문의를 등록했습니다.`,
+      title: `새 문의 등록 · [${INQUIRY_TYPE_LABELS[inquiryType]}]`,
+      body: `${user.username}님이 [${INQUIRY_TYPE_LABELS[inquiryType]}] 문의를 등록했습니다.`,
       inquiryId,
       inquiryType,
-      actorName: gamertag,
-      targetGamertag: gamertag
+      actorName: user.nickname,
+      targetGamertag: user.username
     });
 
     await writeAuditLog(env, request, user, {
       action: "INQUIRY_CREATE",
       targetType: "INQUIRY",
       targetId: inquiryId,
-      detail: { inquiryType, authorGamertag: gamertag }
+      detail: { inquiryType, title, attachmentCount: attachments.length }
     });
 
-    const created = await env.DB.prepare(`
-      SELECT * FROM inquiries WHERE id = ? LIMIT 1
-    `).bind(inquiryId).first();
+    const created = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
 
     return json({
       success: true,
       message: "문의가 등록되었습니다.",
-      inquiry: formatInquiryForRole(user, created)
+      inquiry: formatInquiryForRole(user, created, null)
     }, 201);
   } catch (error) {
     console.error("문의 등록 오류:", error);
     return errorResponse("문의 등록 중 오류가 발생했습니다.", 500);
-  }
-}
-
-async function listInquiries(request, env) {
-  try {
-    const user = await getCurrentUser(request, env);
-    if (!user) return errorResponse("로그인이 필요합니다.", 401);
-
-    await ensureSupportTables(env);
-
-    const url = new URL(request.url);
-    const filterType = normalizeInquiryType(url.searchParams.get("type"));
-    const onlyUnassigned = url.searchParams.get("unassigned") === "1";
-
-    const rows = await env.DB.prepare(`
-      SELECT *
-      FROM inquiries
-      WHERE status != 'ARCHIVED'
-      ORDER BY created_at DESC
-      LIMIT 300
-    `).all();
-
-    const allowed = [];
-    for (const row of rows.results || []) {
-      if (filterType && row.inquiry_type !== filterType) continue;
-      if (onlyUnassigned && (row.status !== "UNASSIGNED" || row.primary_handler_id)) continue;
-
-      const permitted = await canViewInquiry(env, user, row);
-      if (!permitted) continue;
-
-      const collab = isManager(user) ? await getCollaboratorRecord(env, row.id, user.id) : null;
-      allowed.push(formatInquiryForRole(user, row, collab));
-    }
-
-    return json({
-      success: true,
-      inquiries: allowed
-    });
-  } catch (error) {
-    console.error("문의 목록 조회 오류:", error);
-    return errorResponse("문의 목록을 불러오지 못했습니다.", 500);
   }
 }
 
@@ -2436,23 +1402,34 @@ async function getInquiryDetail(request, env, inquiryId) {
 
     await ensureSupportTables(env);
 
-    const inquiry = await env.DB.prepare(`
-      SELECT * FROM inquiries WHERE id = ? LIMIT 1
-    `).bind(inquiryId).first();
+    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
+    if (!inquiry) return errorResponse("문의를 찾을 수 없습니다.", 404);
 
-    if (!inquiry || inquiry.status === "ARCHIVED") {
-      return errorResponse("문의를 찾을 수 없습니다.", 404);
+    const allowed = await canViewInquiry(env, user, inquiry);
+    if (!allowed) return errorResponse("이 문의를 열람할 권한이 없습니다.", 403);
+
+    const collab = isManager(user)
+      ? await getCollaboratorRecord(env, inquiry.id, user.id)
+      : null;
+
+    const collabsRes = await env.DB.prepare(`
+      SELECT user_id, user_role, user_name, can_view, can_speak, created_at
+      FROM inquiry_collaborators
+      WHERE inquiry_id = ?
+    `).bind(inquiry.id).all();
+
+    let report = null;
+    if (isGM(user) || inquiry.primary_handler_id === user.id) {
+      report = await env.DB.prepare(`
+        SELECT * FROM inquiry_reports WHERE inquiry_id = ? ORDER BY datetime(created_at) DESC LIMIT 1
+      `).bind(inquiry.id).first();
     }
 
-    const permitted = await canViewInquiry(env, user, inquiry);
-    if (!permitted) {
-      return errorResponse("해당 문의에 접근할 권한이 없습니다.", 403);
-    }
-
-    const collab = isManager(user) ? await getCollaboratorRecord(env, inquiry.id, user.id) : null;
     return json({
       success: true,
-      inquiry: formatInquiryForRole(user, inquiry, collab)
+      inquiry: formatInquiryForRole(user, inquiry, collab),
+      collaborators: isGM(user) ? (collabsRes.results || []) : [],
+      report
     });
   } catch (error) {
     console.error("문의 상세 조회 오류:", error);
@@ -2460,46 +1437,336 @@ async function getInquiryDetail(request, env, inquiryId) {
   }
 }
 
-async function getInquiryMessages(request, env, inquiryId) {
+async function claimInquiry(request, env, inquiryId) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isManager(user) && !isGM(user)) return errorResponse("문의 담당 권한이 없습니다.", 403);
+
+    await ensureSupportTables(env);
+    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
+    if (!inquiry) return errorResponse("문의를 찾을 수 없습니다.", 404);
+    if (inquiry.status === "ARCHIVED") return errorResponse("이미 처리 완료된 문의입니다.", 400);
+
+    if (isManager(user) && MANAGER_BLOCKED_TYPES.has(inquiry.inquiry_type)) {
+      return errorResponse("버그 및 캐시 문의는 GM만 담당할 수 있습니다.", 403);
+    }
+
+    if (inquiry.primary_handler_id) {
+      if (inquiry.primary_handler_id === user.id) {
+        return json({ success: true, message: "이미 회원님이 담당 중인 문의입니다." });
+      }
+      return errorResponse(`이미 ${inquiry.primary_handler_name}님이 담당 중인 문의입니다.`, 409);
+    }
+
+    const nowIso = new Date().toISOString();
+    const handlerRole = isGM(user) ? "GM" : "MANAGER";
+
+    await env.DB.batch([
+      env.DB.prepare(`
+        UPDATE inquiries
+        SET status = 'IN_PROGRESS',
+            handling_mode = ?,
+            primary_handler_id = ?,
+            primary_handler_role = ?,
+            primary_handler_name = ?,
+            gm_handler_id = CASE WHEN ? = 'GM' THEN ? ELSE gm_handler_id END,
+            gm_handler_name = CASE WHEN ? = 'GM' THEN ? ELSE gm_handler_name END,
+            updated_at = ?
+        WHERE id = ?
+      `).bind(
+        handlerRole === "GM" ? "GM_ONLY" : "MANAGER_ONLY",
+        user.id,
+        handlerRole,
+        user.nickname,
+        handlerRole,
+        user.id,
+        handlerRole,
+        user.nickname,
+        nowIso,
+        inquiryId
+      ),
+      env.DB.prepare(`
+        INSERT INTO inquiry_collaborators (
+          inquiry_id, user_id, user_role, user_name, can_view, can_speak, assigned_by_id, created_at
+        )
+        VALUES (?, ?, ?, ?, 1, 1, ?, ?)
+        ON CONFLICT(inquiry_id, user_id) DO UPDATE SET
+          can_view = 1,
+          can_speak = 1
+      `).bind(inquiryId, user.id, handlerRole, user.nickname, user.id, nowIso)
+    ]);
+
+    await createNotificationsForUsers(env, [inquiry.author_id], {
+      category: "INQUIRY_CLAIMED",
+      title: "문의 담당자 배정",
+      body: `${user.nickname} 운영진이 문의를 담당하기 시작했습니다.`,
+      inquiryId,
+      inquiryType: inquiry.inquiry_type,
+      actorName: user.nickname,
+      targetGamertag: inquiry.author_gamertag
+    });
+
+    await writeAuditLog(env, request, user, {
+      action: "INQUIRY_CLAIM",
+      targetType: "INQUIRY",
+      targetId: inquiryId,
+      detail: { inquiryType: inquiry.inquiry_type, handlerId: user.id, handlerName: user.nickname }
+    });
+
+    return json({ success: true, message: "해당 문의를 담당하게 되었습니다." });
+  } catch (error) {
+    console.error("문의 담당 배정 오류:", error);
+    return errorResponse("문의 담당 처리 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function callGmForInquiry(request, env, inquiryId) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+
+    await ensureSupportTables(env);
+    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
+    if (!inquiry) return errorResponse("문의를 찾을 수 없습니다.", 404);
+    if (inquiry.status === "ARCHIVED") return errorResponse("이미 처리 완료된 문의입니다.", 400);
+
+    if (!isGM(user) && inquiry.primary_handler_id !== user.id) {
+      return errorResponse("담당 MANAGER만 GM을 호출할 수 있습니다.", 403);
+    }
+
+    const data = await request.json().catch(() => ({}));
+    const note = String(data.note || "").trim();
+    const nowIso = new Date().toISOString();
+
+    await env.DB.prepare(`
+      UPDATE inquiries
+      SET handling_mode = 'GM_ASSIST',
+          gm_called_at = ?,
+          gm_called_by_id = ?,
+          gm_called_by_name = ?,
+          updated_at = ?
+      WHERE id = ?
+    `).bind(nowIso, user.id, user.nickname, nowIso, inquiryId).run();
+
+    const gmIds = await getAllGMIds(env);
+    await createNotificationsForUsers(env, gmIds, {
+      category: "GM_CALLED",
+      title: `GM 호출 · [${INQUIRY_TYPE_LABELS[inquiry.inquiry_type]}]`,
+      body: `${user.nickname} 매니저가 ${inquiry.author_gamertag}님 문의에 GM 지원을 요청했습니다.${note ? ` (${note})` : ""}`,
+      inquiryId,
+      inquiryType: inquiry.inquiry_type,
+      actorName: user.nickname,
+      targetGamertag: inquiry.author_gamertag
+    });
+
+    await writeAuditLog(env, request, user, {
+      action: "INQUIRY_CALL_GM",
+      targetType: "INQUIRY",
+      targetId: inquiryId,
+      detail: { calledBy: user.nickname, note }
+    });
+
+    return json({ success: true, message: "GM에게 지원 요청 알림을 전송했습니다." });
+  } catch (error) {
+    console.error("GM 호출 오류:", error);
+    return errorResponse("GM 호출 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function assignGmDirect(request, env, inquiryId) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isGM(user)) return errorResponse("GM만 직접 투입될 수 있습니다.", 403);
+
+    await ensureSupportTables(env);
+    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
+    if (!inquiry) return errorResponse("문의를 찾을 수 없습니다.", 404);
+    if (inquiry.status === "ARCHIVED") return errorResponse("이미 처리 완료된 문의입니다.", 400);
+
+    const nowIso = new Date().toISOString();
+    const hasManagerPrimary = Boolean(inquiry.primary_handler_id && inquiry.primary_handler_role === "MANAGER");
+    const nextMode = hasManagerPrimary ? "GM_ASSIST" : "GM_ONLY";
+    const nextPrimaryId = hasManagerPrimary ? inquiry.primary_handler_id : user.id;
+    const nextPrimaryRole = hasManagerPrimary ? inquiry.primary_handler_role : "GM";
+    const nextPrimaryName = hasManagerPrimary ? inquiry.primary_handler_name : user.nickname;
+
+    await env.DB.batch([
+      env.DB.prepare(`
+        UPDATE inquiries
+        SET status = 'IN_PROGRESS',
+            handling_mode = ?,
+            primary_handler_id = ?,
+            primary_handler_role = ?,
+            primary_handler_name = ?,
+            gm_handler_id = ?,
+            gm_handler_name = ?,
+            updated_at = ?
+        WHERE id = ?
+      `).bind(
+        nextMode,
+        nextPrimaryId,
+        nextPrimaryRole,
+        nextPrimaryName,
+        user.id,
+        user.nickname,
+        nowIso,
+        inquiryId
+      ),
+      env.DB.prepare(`
+        INSERT INTO inquiry_collaborators (
+          inquiry_id, user_id, user_role, user_name, can_view, can_speak, assigned_by_id, created_at
+        )
+        VALUES (?, ?, 'GM', ?, 1, 1, ?, ?)
+        ON CONFLICT(inquiry_id, user_id) DO UPDATE SET
+          can_view = 1,
+          can_speak = 1
+      `).bind(inquiryId, user.id, user.nickname, user.id, nowIso)
+    ]);
+
+    const notifyTargets = [inquiry.author_id];
+    if (hasManagerPrimary && inquiry.primary_handler_id !== user.id) {
+      notifyTargets.push(inquiry.primary_handler_id);
+    }
+
+    await createNotificationsForUsers(env, notifyTargets, {
+      category: "GM_JOINED",
+      title: "GM 상담 참여",
+      body: `${user.nickname} GM이 문의 상담에 참여했습니다.`,
+      inquiryId,
+      inquiryType: inquiry.inquiry_type,
+      actorName: user.nickname,
+      targetGamertag: inquiry.author_gamertag
+    });
+
+    await writeAuditLog(env, request, user, {
+      action: "INQUIRY_GM_DIRECT_ASSIGN",
+      targetType: "INQUIRY",
+      targetId: inquiryId,
+      detail: { gmId: user.id, gmName: user.nickname, mode: nextMode }
+    });
+
+    return json({ success: true, message: "GM으로 상담에 투입되었습니다." });
+  } catch (error) {
+    console.error("GM 직접 투입 오류:", error);
+    return errorResponse("GM 직접 투입 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function manageCollaborator(request, env, inquiryId) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isGM(user)) return errorResponse("합류 MANAGER 지정 및 권한 제어는 GM만 가능합니다.", 403);
+
+    await ensureSupportTables(env);
+    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
+    if (!inquiry) return errorResponse("문의를 찾을 수 없습니다.", 404);
+
+    const data = await request.json();
+    const targetUserId = String(data.userId || "").trim();
+    if (!targetUserId) return errorResponse("대상 매니저를 선택해 주세요.");
+
+    const targetUser = await env.DB.prepare(`
+      SELECT id, username, nickname, role FROM users WHERE id = ? LIMIT 1
+    `).bind(targetUserId).first();
+
+    if (!targetUser) return errorResponse("대상 회원을 찾을 수 없습니다.", 404);
+    if (normalizeRole(targetUser.role) !== "MANAGER") {
+      return errorResponse("합류 인원으로 지정할 수 있는 대상은 MANAGER 등급뿐입니다.");
+    }
+    if (MANAGER_BLOCKED_TYPES.has(inquiry.inquiry_type)) {
+      return errorResponse("버그 및 캐시 문의에는 MANAGER를 합류시킬 수 없습니다.");
+    }
+
+    if (data.remove === true) {
+      await env.DB.prepare(`
+        DELETE FROM inquiry_collaborators WHERE inquiry_id = ? AND user_id = ?
+      `).bind(inquiryId, targetUserId).run();
+
+      await writeAuditLog(env, request, user, {
+        action: "INQUIRY_COLLABORATOR_REMOVE",
+        targetType: "INQUIRY",
+        targetId: inquiryId,
+        detail: { targetUserId, targetName: targetUser.nickname }
+      });
+
+      return json({ success: true, message: "합류 매니저가 제외되었습니다." });
+    }
+
+    const canView = data.canView === false ? 0 : 1;
+    const canSpeak = canView === 0 ? 0 : (data.canSpeak === true ? 1 : 0);
+    const nowIso = new Date().toISOString();
+
+    await env.DB.batch([
+      env.DB.prepare(`
+        INSERT INTO inquiry_collaborators (
+          inquiry_id, user_id, user_role, user_name, can_view, can_speak, assigned_by_id, created_at
+        )
+        VALUES (?, ?, 'MANAGER', ?, ?, ?, ?, ?)
+        ON CONFLICT(inquiry_id, user_id) DO UPDATE SET
+          can_view = excluded.can_view,
+          can_speak = excluded.can_speak
+      `).bind(inquiryId, targetUser.id, targetUser.nickname, canView, canSpeak, user.id, nowIso),
+      env.DB.prepare(`
+        UPDATE inquiries
+        SET handling_mode = 'MULTI_MANAGER', updated_at = ?
+        WHERE id = ? AND status != 'ARCHIVED'
+      `).bind(nowIso, inquiryId)
+    ]);
+
+    await createNotificationsForUsers(env, [targetUser.id], {
+      category: "COLLABORATOR_ASSIGNED",
+      title: "문의 합류 배정",
+      body: `${user.nickname} GM이 ${inquiry.author_gamertag}님 문의에 합류 배정했습니다. (채팅 권한: ${canSpeak ? "허용" : "열람 전용"})`,
+      inquiryId,
+      inquiryType: inquiry.inquiry_type,
+      actorName: user.nickname,
+      targetGamertag: inquiry.author_gamertag
+    });
+
+    await writeAuditLog(env, request, user, {
+      action: "INQUIRY_COLLABORATOR_SET",
+      targetType: "INQUIRY",
+      targetId: inquiryId,
+      detail: { targetUserId: targetUser.id, targetName: targetUser.nickname, canView, canSpeak }
+    });
+
+    return json({ success: true, message: "합류 매니저 권한이 저장되었습니다." });
+  } catch (error) {
+    console.error("합류 매니저 설정 오류:", error);
+    return errorResponse("합류 매니저 설정 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function listInquiryMessages(request, env, inquiryId) {
   try {
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
 
     await ensureSupportTables(env);
+    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
+    if (!inquiry) return errorResponse("문의를 찾을 수 없습니다.", 404);
 
-    const inquiry = await env.DB.prepare(`
-      SELECT * FROM inquiries WHERE id = ? LIMIT 1
-    `).bind(inquiryId).first();
+    const allowed = await canViewInquiry(env, user, inquiry);
+    if (!allowed) return errorResponse("채팅 내역을 열람할 권한이 없습니다.", 403);
 
-    if (!inquiry || inquiry.status === "ARCHIVED") {
-      return errorResponse("문의를 찾을 수 없습니다.", 404);
-    }
-
-    const permitted = await canViewInquiry(env, user, inquiry);
-    if (!permitted) {
-      return errorResponse("상담 채팅을 열람할 권한이 없습니다.", 403);
-    }
-
-    const messages = await env.DB.prepare(`
-      SELECT
-        id,
-        inquiry_id,
-        sender_id,
-        sender_gamertag,
-        sender_nickname,
-        sender_role,
-        message,
-        attachments_json,
-        created_at
+    const msgs = await env.DB.prepare(`
+      SELECT *
       FROM inquiry_messages
       WHERE inquiry_id = ?
-      ORDER BY created_at ASC
+      ORDER BY datetime(created_at) ASC, rowid ASC
       LIMIT 500
     `).bind(inquiryId).all();
 
     return json({
       success: true,
-      messages: (messages.results || []).map((m) => ({
+      messages: (msgs.results || []).map((m) => ({
         id: m.id,
         inquiryId: m.inquiry_id,
         senderGamertag: m.sender_gamertag,
@@ -2511,61 +1778,53 @@ async function getInquiryMessages(request, env, inquiryId) {
       }))
     });
   } catch (error) {
-    console.error("채팅 조회 오류:", error);
-    return errorResponse("채팅 내역을 불러오지 못했습니다.", 500);
+    console.error("채팅 메시지 조회 오류:", error);
+    return errorResponse("채팅 메시지를 불러오지 못했습니다.", 500);
   }
 }
 
-async function postInquiryMessage(request, env, inquiryId) {
+async function sendInquiryMessage(request, env, inquiryId) {
   try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
 
     await ensureSupportTables(env);
-
-    const inquiry = await env.DB.prepare(`
-      SELECT * FROM inquiries WHERE id = ? LIMIT 1
-    `).bind(inquiryId).first();
-
-    if (!inquiry || inquiry.status === "ARCHIVED") {
-      return errorResponse("문의를 찾을 수 없습니다.", 404);
+    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
+    if (!inquiry) return errorResponse("문의를 찾을 수 없습니다.", 404);
+    if (inquiry.status === "ARCHIVED") {
+      return errorResponse("처리 완료되어 보관된 문의에는 메시지를 보낼 수 없습니다.", 400);
     }
 
     const canSpeak = await canSpeakInInquiry(env, user, inquiry);
     if (!canSpeak) {
-      return errorResponse("해당 문의 채팅에 발언할 권한이 없습니다.", 403);
+      return errorResponse("이 채팅방에서 발언할 권한이 없습니다.", 403);
     }
 
     const data = await request.json();
     const message = String(data.message || "").trim();
-    const attachments = Array.isArray(data.attachments) ? data.attachments.slice(0, 10) : [];
+    const attachments = Array.isArray(data.attachments)
+      ? data.attachments.filter((u) => typeof u === "string" && u.trim()).slice(0, 10)
+      : [];
 
     if (!message && attachments.length === 0) {
-      return errorResponse("메시지 내용을 입력해 주세요.");
+      return errorResponse("메시지 내용이나 첨부 이미지를 입력해 주세요.");
+    }
+    if (message.length > 4000) {
+      return errorResponse("메시지는 4,000자 이내로 입력해 주세요.");
     }
 
-    const now = new Date().toISOString();
+    const nowIso = new Date().toISOString();
     const msgId = crypto.randomUUID();
 
-    await env.DB.prepare(`
-      INSERT INTO inquiry_messages (
-        id,
-        inquiry_id,
-        sender_id,
-        sender_gamertag,
-        sender_nickname,
-        sender_role,
-        message,
-        attachments_json,
-        created_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-      .bind(
+    await env.DB.batch([
+      env.DB.prepare(`
+        INSERT INTO inquiry_messages (
+          id, inquiry_id, sender_id, sender_gamertag,
+          sender_nickname, sender_role, message, attachments_json, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
         msgId,
         inquiryId,
         user.id,
@@ -2574,29 +1833,29 @@ async function postInquiryMessage(request, env, inquiryId) {
         user.role,
         message,
         JSON.stringify(attachments),
-        now
-      )
-      .run();
+        nowIso
+      ),
+      env.DB.prepare(`
+        UPDATE inquiries SET updated_at = ? WHERE id = ?
+      `).bind(nowIso, inquiryId)
+    ]);
 
-    await env.DB.prepare(`
-      UPDATE inquiries SET updated_at = ? WHERE id = ?
-    `).bind(now, inquiryId).run();
-
-    const notifyTargets = new Set();
-    if (inquiry.author_id && inquiry.author_id !== user.id) {
-      notifyTargets.add(inquiry.author_id);
-    }
-    if (inquiry.primary_handler_id && inquiry.primary_handler_id !== user.id) {
-      notifyTargets.add(inquiry.primary_handler_id);
-    }
-    if (inquiry.gm_handler_id && inquiry.gm_handler_id !== user.id) {
-      notifyTargets.add(inquiry.gm_handler_id);
+    const notifyIds = [];
+    if (user.id === inquiry.author_id) {
+      if (inquiry.primary_handler_id) notifyIds.push(inquiry.primary_handler_id);
+      if (inquiry.gm_handler_id) notifyIds.push(inquiry.gm_handler_id);
+      const collabs = await env.DB.prepare(`
+        SELECT user_id FROM inquiry_collaborators WHERE inquiry_id = ? AND can_view = 1
+      `).bind(inquiryId).all();
+      for (const c of collabs.results || []) notifyIds.push(c.user_id);
+    } else {
+      notifyIds.push(inquiry.author_id);
     }
 
-    await createNotificationsForUsers(env, [...notifyTargets], {
-      category: "CHAT_MESSAGE",
-      title: `새 상담 메시지 (${inquiry.author_gamertag})`,
-      body: `${user.nickname} (${user.role}): ${message.slice(0, 80)}`,
+    await createNotificationsForUsers(env, notifyIds.filter((id) => id !== user.id), {
+      category: "NEW_MESSAGE",
+      title: `새 채팅 메시지 · [${INQUIRY_TYPE_LABELS[inquiry.inquiry_type]}]`,
+      body: `${user.nickname}: ${message || "(이미지 첨부)"}`,
       inquiryId,
       inquiryType: inquiry.inquiry_type,
       actorName: user.nickname,
@@ -2605,7 +1864,7 @@ async function postInquiryMessage(request, env, inquiryId) {
 
     return json({
       success: true,
-      messageItem: {
+      message: {
         id: msgId,
         inquiryId,
         senderGamertag: user.username,
@@ -2613,370 +1872,449 @@ async function postInquiryMessage(request, env, inquiryId) {
         senderRole: user.role,
         message,
         attachments,
-        createdAt: now
+        createdAt: nowIso
       }
     }, 201);
   } catch (error) {
-    console.error("채팅 전송 오류:", error);
-    return errorResponse("메시지 전송에 실패했습니다.", 500);
+    console.error("메시지 전송 오류:", error);
+    return errorResponse("메시지 전송 중 오류가 발생했습니다.", 500);
   }
 }
 
-async function claimInquiry(request, env, inquiryId) {
+async function uploadInquiryImage(request, env) {
   try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
-    if (!isManager(user) && !isGM(user)) {
-      return errorResponse("담당하기 권한이 없습니다.", 403);
+
+    if (!env.INQUIRY_IMAGES) {
+      return errorResponse("R2 이미지 스토리지(INQUIRY_IMAGES)가 바인딩되지 않았습니다.", 500);
     }
 
-    await ensureSupportTables(env);
-
-    const inquiry = await env.DB.prepare(`
-      SELECT * FROM inquiries WHERE id = ? LIMIT 1
-    `).bind(inquiryId).first();
-
-    if (!inquiry || inquiry.status === "ARCHIVED") {
-      return errorResponse("문의를 찾을 수 없습니다.", 404);
+    const contentType = request.headers.get("Content-Type") || "";
+    if (!contentType.includes("multipart/form-data")) {
+      return errorResponse("multipart/form-data 형식으로 이미지를 업로드해 주세요.");
     }
 
-    if (isManager(user)) {
-      if (MANAGER_BLOCKED_TYPES.has(inquiry.inquiry_type) || !MANAGER_ALLOWED_TYPES.has(inquiry.inquiry_type)) {
-        return errorResponse("해당 문의 유형은 MANAGER가 담당할 수 없습니다.", 403);
+    const formData = await request.formData();
+    const file = formData.get("file");
+    if (!file || typeof file.arrayBuffer !== "function") {
+      return errorResponse("업로드할 이미지 파일이 없습니다.");
+    }
+
+    const allowedMime = new Map([
+      ["image/jpeg", "jpg"],
+      ["image/png", "png"],
+      ["image/webp", "webp"],
+      ["image/gif", "gif"]
+    ]);
+
+    const ext = allowedMime.get(file.type);
+    if (!ext) {
+      return errorResponse("JPG, PNG, WEBP, GIF 이미지 파일만 업로드할 수 있습니다.");
+    }
+
+    const maxBytes = 5 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      return errorResponse("이미지 크기는 5MB 이하만 업로드할 수 있습니다.");
+    }
+
+    const buffer = await file.arrayBuffer();
+    const key = `inquiries/${user.id}/${Date.now()}-${crypto.randomUUID()}.${ext}`;
+
+    await env.INQUIRY_IMAGES.put(key, buffer, {
+      httpMetadata: {
+        contentType: file.type
       }
-    }
-       
-    if (inquiry.primary_handler_id && inquiry.primary_handler_id !== user.id) {
-      // 이미 다른 담당자가 지정된 경우 차단 (단, GM이 비상 개입하는 경우는 별도 처리 가능)
-      if (!isGM(user)) {
-        return errorResponse("이미 다른 담당자가 지정된 문의입니다.", 409);
-      }
-    }
-
-    const now = new Date().toISOString();
-    const nextMode = isGM(user) ? "GM_ONLY" : "MANAGER_ONLY";
-
-    await env.DB.prepare(`
-      UPDATE inquiries
-      SET
-        status = 'IN_PROGRESS',
-        handling_mode = ?,
-        primary_handler_id = ?,
-        primary_handler_role = ?,
-        primary_handler_name = ?,
-        gm_handler_id = CASE WHEN ? = 'GM' THEN ? ELSE gm_handler_id END,
-        gm_handler_name = CASE WHEN ? = 'GM' THEN ? ELSE gm_handler_name END,
-        updated_at = ?
-      WHERE id = ?
-    `)
-      .bind(
-        nextMode,
-        user.id,
-        user.role,
-        user.nickname,
-        user.role,
-        user.id,
-        user.role,
-        user.nickname,
-        now,
-        inquiryId
-      )
-      .run();
-     
-    await writeAuditLog(env, request, user, {
-      action: "INQUIRY_CLAIM",
-      targetType: "INQUIRY",
-      targetId: inquiryId,
-      detail: { handlingMode: nextMode, handlerName: user.nickname }
     });
 
-    const updated = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
+    const imageUrl = `/api/media/${key}`;
+
+    await writeAuditLog(env, request, user, {
+      action: "INQUIRY_IMAGE_UPLOAD",
+      targetType: "MEDIA",
+      targetId: key,
+      detail: { size: file.size, mimeType: file.type }
+    });
+
     return json({
       success: true,
-      message: "문의를 담당하게 되었습니다.",
-      inquiry: formatInquiryForRole(user, updated)
-    });
+      key,
+      url: imageUrl
+    }, 201);
   } catch (error) {
-    console.error("문의 담당 지정 오류:", error);
-    return errorResponse("담당 지정에 실패했습니다.", 500);
+    console.error("이미지 업로드 오류:", error);
+    return errorResponse("이미지 업로드 중 오류가 발생했습니다.", 500);
   }
 }
 
-async function callGMForInquiry(request, env, inquiryId) {
+async function serveInquiryMedia(request, env, key) {
   try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
+    if (!env.INQUIRY_IMAGES) {
+      return errorResponse("스토리지가 설정되지 않았습니다.", 404);
     }
 
+    const cleanKey = decodeURIComponent(String(key || "")).replace(/^\/+/, "");
+    if (!cleanKey || cleanKey.includes("..")) {
+      return errorResponse("잘못된 파일 경로입니다.", 400);
+    }
+
+    const obj = await env.INQUIRY_IMAGES.get(cleanKey);
+    if (!obj) {
+      return errorResponse("이미지를 찾을 수 없습니다.", 404);
+    }
+
+    const headers = new Headers();
+    headers.set("Content-Type", obj.httpMetadata?.contentType || "application/octet-stream");
+    headers.set("Cache-Control", "public, max-age=86400");
+    return new Response(obj.body, { status: 200, headers });
+  } catch (error) {
+    console.error("이미지 조회 오류:", error);
+    return errorResponse("이미지를 불러오지 못했습니다.", 500);
+  }
+}
+
+async function submitInquiryReport(request, env, inquiryId) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
-    if (!isManager(user)) {
-      return errorResponse("GM 호출은 MANAGER만 사용할 수 있습니다.", 403);
-    }
 
     await ensureSupportTables(env);
+    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
+    if (!inquiry) return errorResponse("문의를 찾을 수 없습니다.", 404);
 
-    const inquiry = await env.DB.prepare(`
-      SELECT * FROM inquiries WHERE id = ? LIMIT 1
-    `).bind(inquiryId).first();
-
-    if (!inquiry || inquiry.status === "ARCHIVED") {
-      return errorResponse("문의를 찾을 수 없습니다.", 404);
+    if (!isGM(user) && inquiry.primary_handler_id !== user.id) {
+      return errorResponse("해당 문의의 담당자 또는 GM만 처리 보고서를 작성할 수 있습니다.", 403);
     }
 
-    const now = new Date().toISOString();
-    const typeLabel = INQUIRY_TYPE_LABELS[inquiry.inquiry_type] || inquiry.inquiry_type;
+    const data = await request.json();
+    const summary = String(data.summary || "").trim();
+    const actionTaken = String(data.actionTaken || "").trim();
+    const resultNote = String(data.resultNote || "").trim();
+
+    if (!summary || !actionTaken) {
+      return errorResponse("문의 요약과 조치 내용을 입력해 주세요.");
+    }
+
+    const nowIso = new Date().toISOString();
+    const reportId = crypto.randomUUID();
 
     await env.DB.prepare(`
-      UPDATE inquiries
-      SET
-        gm_called_at = ?,
-        gm_called_by_id = ?,
-        gm_called_by_name = ?,
-        updated_at = ?
-      WHERE id = ?
-    `).bind(now, user.id, user.nickname, now, inquiryId).run();
+      INSERT INTO inquiry_reports (
+        id, inquiry_id, author_id, author_name,
+        summary, action_taken, result_note, review_status,
+        created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+    `).bind(
+      reportId,
+      inquiryId,
+      user.id,
+      user.nickname,
+      summary,
+      actionTaken,
+      resultNote,
+      nowIso,
+      nowIso
+    ).run();
 
     const gmIds = await getAllGMIds(env);
-    const alertText = `${user.nickname}님이 ${inquiry.author_gamertag}님이 남기신 ${typeLabel} 문의를 대응하시던 중 GM을 호출하셨습니다. 확인 부탁드립니다.`;
-
     await createNotificationsForUsers(env, gmIds, {
-      category: "GM_CALL",
-      title: `GM 호출 요청 [${typeLabel}]`,
-      body: alertText,
+      category: "REPORT_SUBMITTED",
+      title: "문의 처리 보고서 제출",
+      body: `${user.nickname}님이 ${inquiry.author_gamertag}님 문의의 처리 보고서를 제출했습니다.`,
       inquiryId,
       inquiryType: inquiry.inquiry_type,
       actorName: user.nickname,
       targetGamertag: inquiry.author_gamertag
     });
 
-    return json({
-      success: true,
-      message: "모든 GM에게 호출 알림을 전송했습니다.",
-      notificationBody: alertText,
-      calledAt: now
+    await writeAuditLog(env, request, user, {
+      action: "INQUIRY_REPORT_SUBMIT",
+      targetType: "INQUIRY_REPORT",
+      targetId: reportId,
+      detail: { inquiryId, summary }
     });
+
+    return json({ success: true, message: "처리 보고서가 제출되었습니다.", reportId }, 201);
   } catch (error) {
-    console.error("GM 호출 오류:", error);
-    return errorResponse("GM 호출 중 오류가 발생했습니다.", 500);
+    console.error("보고서 제출 오류:", error);
+    return errorResponse("처리 보고서 제출 중 오류가 발생했습니다.", 500);
   }
 }
 
-async function generateArchiveNumber(env, archiveDate, gamertag) {
-  const countRow = await env.DB.prepare(`
-    SELECT COUNT(*) AS cnt
+async function reviewInquiryReport(request, env, reportId) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isGM(user)) return errorResponse("보고서 검토 및 승인은 GM만 가능합니다.", 403);
+
+    await ensureSupportTables(env);
+    const report = await env.DB.prepare(`SELECT * FROM inquiry_reports WHERE id = ? LIMIT 1`).bind(reportId).first();
+    if (!report) return errorResponse("처리 보고서를 찾을 수 없습니다.", 404);
+
+    const data = await request.json();
+    const decision = String(data.decision || "").toUpperCase();
+    const comment = String(data.comment || "").trim();
+
+    if (!["APPROVED", "REJECTED"].includes(decision)) {
+      return errorResponse("검토 결과는 APPROVED 또는 REJECTED여야 합니다.");
+    }
+
+    const nowIso = new Date().toISOString();
+    await env.DB.prepare(`
+      UPDATE inquiry_reports
+      SET review_status = ?, reviewed_by_id = ?, reviewed_by_name = ?, review_comment = ?, reviewed_at = ?, updated_at = ?
+      WHERE id = ?
+    `).bind(decision, user.id, user.nickname, comment, nowIso, nowIso, reportId).run();
+
+    await createNotificationsForUsers(env, [report.author_id], {
+      category: "REPORT_REVIEWED",
+      title: decision === "APPROVED" ? "처리 보고서 승인" : "처리 보고서 보완 요청",
+      body: `${user.nickname} GM이 보고서를 ${decision === "APPROVED" ? "승인" : "반려(보완요청)"}했습니다.${comment ? ` (${comment})` : ""}`,
+      inquiryId: report.inquiry_id,
+      actorName: user.nickname
+    });
+
+    await writeAuditLog(env, request, user, {
+      action: "INQUIRY_REPORT_REVIEW",
+      targetType: "INQUIRY_REPORT",
+      targetId: reportId,
+      detail: { decision, comment, authorId: report.author_id }
+    });
+
+    return json({ success: true, message: "보고서 검토 결과가 반영되었습니다." });
+  } catch (error) {
+    console.error("보고서 검토 오류:", error);
+    return errorResponse("보고서 검토 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function generateNextArchiveNumber(env, ymd, gamertag) {
+  const safeTag = sanitizeGamertagForArchive(gamertag);
+  const row = await env.DB.prepare(`
+    SELECT COALESCE(MAX(daily_seq), 0) AS max_seq
     FROM inquiry_archives
     WHERE archive_date = ?
-  `).bind(archiveDate).first();
+  `).bind(ymd).first();
 
-  const nextSeq = Number(countRow?.cnt || 0) + 1;
+  const nextSeq = Number(row?.max_seq || 0) + 1;
   const seqStr = String(nextSeq).padStart(3, "0");
-  const cleanTag = sanitizeGamertagForArchive(gamertag);
   return {
-    archiveNumber: `${archiveDate}_${seqStr}_${cleanTag}`,
-    dailySeq: nextSeq
+    dailySeq: nextSeq,
+    archiveNumber: `${ymd}-${safeTag}-${seqStr}`
   };
 }
 
-async function incrementMonthlyStats(env, yearMonth, operators, inquiryId) {
-  const now = new Date().toISOString();
-  for (const op of operators) {
-    if (!op || !op.id) continue;
+async function recordMonthlyStats(env, inquiry, completedAtIso) {
+  const kst = getKstDateParts(new Date(completedAtIso));
+  const yearMonth = kst.yearMonth;
 
+  const collabs = await env.DB.prepare(`
+    SELECT user_id, user_role, user_name
+    FROM inquiry_collaborators
+    WHERE inquiry_id = ?
+  `).bind(inquiry.id).all();
+
+  const operators = new Map();
+  for (const c of collabs.results || []) {
+    if (normalizeRole(c.user_role) === "MANAGER") {
+      operators.set(c.user_id, {
+        id: c.user_id,
+        name: c.user_name,
+        role: "MANAGER"
+      });
+    }
+  }
+
+  if (inquiry.primary_handler_id && normalizeRole(inquiry.primary_handler_role) === "MANAGER") {
+    operators.set(inquiry.primary_handler_id, {
+      id: inquiry.primary_handler_id,
+      name: inquiry.primary_handler_name || "MANAGER",
+      role: "MANAGER"
+    });
+  }
+
+  for (const op of operators.values()) {
     const existing = await env.DB.prepare(`
-      SELECT id, handled_count, inquiry_ids_json
-      FROM operator_monthly_stats
+      SELECT * FROM operator_monthly_stats
       WHERE year_month = ? AND operator_id = ?
       LIMIT 1
     `).bind(yearMonth, op.id).first();
 
-    if (!existing) {
-      await env.DB.prepare(`
-        INSERT INTO operator_monthly_stats (
-          id,
-          year_month,
-          operator_id,
-          operator_name,
-          operator_role,
-          handled_count,
-          inquiry_ids_json,
-          updated_at
-        )
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-      `)
-        .bind(
-          crypto.randomUUID(),
-          yearMonth,
-          op.id,
-          op.name,
-          op.role,
-          JSON.stringify([inquiryId]),
-          now
-        )
-        .run();
-    } else {
-      const ids = safeParseJson(existing.inquiry_ids_json, []);
-      if (!ids.includes(inquiryId)) {
-        ids.push(inquiryId);
+    let inquiryIds = [];
+    if (existing) {
+      inquiryIds = safeParseJson(existing.inquiry_ids_json, []);
+      if (!inquiryIds.includes(inquiry.id)) {
+        inquiryIds.push(inquiry.id);
       }
       await env.DB.prepare(`
         UPDATE operator_monthly_stats
-        SET
-          operator_name = ?,
-          operator_role = ?,
-          handled_count = ?,
-          inquiry_ids_json = ?,
-          updated_at = ?
+        SET operator_name = ?, handled_count = ?, inquiry_ids_json = ?, updated_at = ?
         WHERE id = ?
-      `)
-        .bind(
-          op.name,
-          op.role,
-          ids.length,
-          JSON.stringify(ids),
-          now,
-          existing.id
+      `).bind(op.name, inquiryIds.length, JSON.stringify(inquiryIds), completedAtIso, existing.id).run();
+    } else {
+      inquiryIds = [inquiry.id];
+      await env.DB.prepare(`
+        INSERT INTO operator_monthly_stats (
+          id, year_month, operator_id, operator_name, operator_role, handled_count, inquiry_ids_json, updated_at
         )
-        .run();
+        VALUES (?, ?, ?, ?, 'MANAGER', 1, ?, ?)
+      `).bind(
+        crypto.randomUUID(),
+        yearMonth,
+        op.id,
+        op.name,
+        JSON.stringify(inquiryIds),
+        completedAtIso
+      ).run();
     }
   }
 }
 
-async function moveInquiryToArchive(env, inquiry, {
-  completionType,
-  completedByUser,
-  reportRecord = null
-}) {
-  const now = new Date();
-  const nowIso = now.toISOString();
-  const { ymd, yearMonth } = getKstDateParts(now);
-  const { archiveNumber, dailySeq } = await generateArchiveNumber(env, ymd, inquiry.author_gamertag);
-
-  const msgs = await env.DB.prepare(`
-    SELECT * FROM inquiry_messages WHERE inquiry_id = ? ORDER BY created_at ASC
-  `).bind(inquiry.id).all();
-
-  const handlersList = [{
-    id: completedByUser.id,
-    name: completedByUser.nickname,
-    role: completedByUser.role
-  }];
-
-  await env.DB.prepare(`
-    INSERT INTO inquiry_archives (
-      archive_number,
-      archive_date,
-      daily_seq,
-      inquiry_id,
-      author_id,
-      author_gamertag,
-      inquiry_type,
-      title,
-      content,
-      attachments_json,
-      messages_json,
-      report_json,
-      handled_by_ids_json,
-      handled_by_names,
-      completion_type,
-      completed_by_id,
-      completed_by_name,
-      created_at,
-      completed_at,
-      updated_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `)
-    .bind(
-      archiveNumber,
-      ymd,
-      dailySeq,
-      inquiry.id,
-      inquiry.author_id,
-      inquiry.author_gamertag,
-      inquiry.inquiry_type,
-      inquiry.title,
-      inquiry.content,
-      inquiry.attachments_json || "[]",
-      JSON.stringify(msgs.results || []),
-      reportRecord ? JSON.stringify(reportRecord) : null,
-      JSON.stringify(handlersList.map((h) => h.id)),
-      `${completedByUser.nickname}(${completedByUser.role})`,
-      completionType,
-      completedByUser.id,
-      completedByUser.nickname,
-      inquiry.created_at,
-      nowIso,
-      nowIso
-    )
-    .run();
-
-  await env.DB.prepare(`
-    UPDATE inquiries
-    SET status = 'ARCHIVED', archived_at = ?, updated_at = ?
-    WHERE id = ?
-  `).bind(nowIso, nowIso, inquiry.id).run();
-
-  await incrementMonthlyStats(env, yearMonth, handlersList, inquiry.id);
-
-  await createNotificationsForUsers(env, [inquiry.author_id], {
-    category: "STATUS_CHANGED",
-    title: `문의 처리 완료 (${INQUIRY_TYPE_LABELS[inquiry.inquiry_type]})`,
-    body: `${inquiry.author_gamertag}님의 문의 처리가 완료되었습니다.`,
-    inquiryId: inquiry.id,
-    inquiryType: inquiry.inquiry_type,
-    actorName: completedByUser.nickname,
-    targetGamertag: inquiry.author_gamertag
-  });
-
-  return archiveNumber;
-}
-
-async function completeInquiryDirectlyByGM(request, env, inquiryId) {
+async function completeInquiryToArchive(request, env, inquiryId) {
   try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
-    if (!isGM(user)) return errorResponse("GM 직접 처리 완료 권한이 없습니다.", 403);
-
-    await ensureSupportTables(env);
-
-    const inquiry = await env.DB.prepare(`
-      SELECT * FROM inquiries WHERE id = ? LIMIT 1
-    `).bind(inquiryId).first();
-
-    if (!inquiry || inquiry.status === "ARCHIVED") {
-      return errorResponse("문의를 찾을 수 없습니다.", 404);
+    if (!isGM(user)) {
+      return errorResponse("문의 최종 처리 완료 및 비공개 기록지 이관은 GM만 수행할 수 있습니다.", 403);
     }
 
-    const archiveNumber = await moveInquiryToArchive(env, inquiry, {
-      completionType: "GM_DIRECT",
-      completedByUser: user,
-      reportRecord: null
+    await ensureSupportTables(env);
+    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
+    if (!inquiry) return errorResponse("문의를 찾을 수 없습니다.", 404);
+    if (inquiry.status === "ARCHIVED") {
+      return errorResponse("이미 처리 완료되어 비공개 기록지로 이관된 문의입니다.", 400);
+    }
+
+    const existingArchive = await env.DB.prepare(`
+      SELECT archive_number FROM inquiry_archives WHERE inquiry_id = ? LIMIT 1
+    `).bind(inquiryId).first();
+    if (existingArchive) {
+      return errorResponse("이미 기록지가 생성된 문의입니다.", 409);
+    }
+
+    const msgsRes = await env.DB.prepare(`
+      SELECT sender_gamertag, sender_nickname, sender_role, message, attachments_json, created_at
+      FROM inquiry_messages
+      WHERE inquiry_id = ?
+      ORDER BY datetime(created_at) ASC, rowid ASC
+    `).bind(inquiryId).all();
+
+    const report = await env.DB.prepare(`
+      SELECT * FROM inquiry_reports WHERE inquiry_id = ? ORDER BY datetime(created_at) DESC LIMIT 1
+    `).bind(inquiryId).first();
+
+    const collabsRes = await env.DB.prepare(`
+      SELECT user_id, user_name, user_role
+      FROM inquiry_collaborators
+      WHERE inquiry_id = ?
+    `).bind(inquiryId).all();
+
+    const handledIds = new Set();
+    const handledNames = new Set();
+    for (const c of collabsRes.results || []) {
+      handledIds.add(c.user_id);
+      handledNames.add(c.user_name);
+    }
+    if (inquiry.primary_handler_id) {
+      handledIds.add(inquiry.primary_handler_id);
+      if (inquiry.primary_handler_name) handledNames.add(inquiry.primary_handler_name);
+    }
+    if (inquiry.gm_handler_id) {
+      handledIds.add(inquiry.gm_handler_id);
+      if (inquiry.gm_handler_name) handledNames.add(inquiry.gm_handler_name);
+    }
+    handledIds.add(user.id);
+    handledNames.add(user.nickname);
+
+    const nowIso = new Date().toISOString();
+    const kst = getKstDateParts(new Date(nowIso));
+    const { dailySeq, archiveNumber } = await generateNextArchiveNumber(env, kst.ymd, inquiry.author_gamertag);
+
+    const completionType = inquiry.handling_mode === "GM_ASSIST"
+      ? "GM_ASSIST_COMPLETED"
+      : (inquiry.primary_handler_role === "MANAGER" ? "MANAGER_COMPLETED" : "GM_COMPLETED");
+
+    const messagesSnapshot = (msgsRes.results || []).map((m) => ({
+      senderGamertag: m.sender_gamertag,
+      senderNickname: m.sender_nickname,
+      senderRole: m.sender_role,
+      message: m.message,
+      attachments: safeParseJson(m.attachments_json, []),
+      createdAt: m.created_at
+    }));
+
+    await env.DB.batch([
+      env.DB.prepare(`
+        INSERT INTO inquiry_archives (
+          archive_number, archive_date, daily_seq, inquiry_id,
+          author_id, author_gamertag, inquiry_type, title, content,
+          attachments_json, messages_json, report_json,
+          handled_by_ids_json, handled_by_names,
+          completion_type, completed_by_id, completed_by_name,
+          created_at, completed_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        archiveNumber,
+        kst.ymd,
+        dailySeq,
+        inquiry.id,
+        inquiry.author_id,
+        inquiry.author_gamertag,
+        inquiry.inquiry_type,
+        inquiry.title,
+        inquiry.content,
+        inquiry.attachments_json || "[]",
+        JSON.stringify(messagesSnapshot),
+        report ? JSON.stringify(report) : null,
+        JSON.stringify([...handledIds]),
+        [...handledNames].join(", "),
+        completionType,
+        user.id,
+        user.nickname,
+        inquiry.created_at,
+        nowIso,
+        nowIso
+      ),
+      env.DB.prepare(`
+        UPDATE inquiries
+        SET status = 'ARCHIVED', archived_at = ?, updated_at = ?
+        WHERE id = ?
+      `).bind(nowIso, nowIso, inquiryId)
+    ]);
+
+    await recordMonthlyStats(env, inquiry, nowIso);
+
+    await createNotificationsForUsers(env, [inquiry.author_id], {
+      category: "INQUIRY_COMPLETED",
+      title: "문의 처리 완료",
+      body: `작성하신 [${INQUIRY_TYPE_LABELS[inquiry.inquiry_type]}] 문의가 처리 완료되었습니다. (기록번호: ${archiveNumber})`,
+      inquiryId,
+      inquiryType: inquiry.inquiry_type,
+      actorName: user.nickname,
+      targetGamertag: inquiry.author_gamertag
     });
 
     await writeAuditLog(env, request, user, {
-      action: "GM_DIRECT_COMPLETE",
+      action: "INQUIRY_ARCHIVE_COMPLETE",
       targetType: "INQUIRY_ARCHIVE",
       targetId: archiveNumber,
-      detail: { inquiryId, authorGamertag: inquiry.author_gamertag }
+      detail: { inquiryId, completionType, handledBy: [...handledNames] }
     });
 
     return json({
       success: true,
-      message: "GM 직접 처리가 완료되어 비공개 기록지로 이동되었습니다.",
+      message: "문의가 처리 완료되어 비공개 기록지로 이관되었습니다.",
       archiveNumber
     });
   } catch (error) {
-    console.error("GM 직접 처리 오류:", error);
-    return errorResponse("GM 직접 처리 완료에 실패했습니다.", 500);
+    console.error("문의 완료 이관 오류:", error);
+    return errorResponse("문의 처리 완료 중 오류가 발생했습니다.", 500);
   }
 }
 
@@ -2987,112 +2325,116 @@ async function listArchives(request, env) {
     if (!isGM(user)) return errorResponse("비공개 기록지는 GM만 열람할 수 있습니다.", 403);
 
     await ensureSupportTables(env);
+    const url = new URL(request.url);
+    const rawType = url.searchParams.get("type");
+    const filterType = rawType ? normalizeInquiryType(rawType) : null;
 
-    const rows = await env.DB.prepare(`
-      SELECT *
-      FROM inquiry_archives
-      ORDER BY completed_at DESC
-      LIMIT 300
-    `).all();
+    const rows = filterType
+      ? await env.DB.prepare(`
+          SELECT * FROM inquiry_archives WHERE inquiry_type = ? ORDER BY datetime(completed_at) DESC LIMIT 200
+        `).bind(filterType).all()
+      : await env.DB.prepare(`
+          SELECT * FROM inquiry_archives ORDER BY datetime(completed_at) DESC LIMIT 200
+        `).all();
 
     return json({
       success: true,
-      archives: (rows.results || []).map((item) => ({
-        archiveNumber: item.archive_number,
-        inquiryId: item.inquiry_id,
-        authorGamertag: item.author_gamertag,
-        inquiryType: item.inquiry_type,
-        inquiryTypeLabel: INQUIRY_TYPE_LABELS[item.inquiry_type] || item.inquiry_type,
-        title: item.title,
-        content: item.content,
-        attachments: safeParseJson(item.attachments_json, []),
-        messages: safeParseJson(item.messages_json, []),
-        completedByName: item.completed_by_name,
-        completedAt: item.completed_at
-      })),
-      canEditOrDelete: isMasterGM(user)
+      archives: (rows.results || []).map((a) => ({
+        archiveNumber: a.archive_number,
+        archiveDate: a.archive_date,
+        inquiryId: a.inquiry_id,
+        authorId: a.author_id,
+        authorGamertag: a.author_gamertag,
+        inquiryType: a.inquiry_type,
+        inquiryTypeLabel: INQUIRY_TYPE_LABELS[a.inquiry_type] || a.inquiry_type,
+        title: a.title,
+        content: a.content,
+        attachments: safeParseJson(a.attachments_json, []),
+        messages: safeParseJson(a.messages_json, []),
+        report: safeParseJson(a.report_json, null),
+        handledByNames: a.handled_by_names,
+        completionType: a.completion_type,
+        completedByName: a.completed_by_name,
+        createdAt: a.created_at,
+        completedAt: a.completed_at,
+        updatedAt: a.updated_at
+      }))
     });
   } catch (error) {
-    console.error("기록지 조회 오류:", error);
+    console.error("비공개 기록지 조회 오류:", error);
     return errorResponse("비공개 기록지를 불러오지 못했습니다.", 500);
   }
 }
-   
-async function deleteArchiveByMasterGM(request, env, archiveNumber) {
-  try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
 
+async function updateArchive(request, env, archiveNumber) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isGM(user)) return errorResponse("비공개 기록지 수정은 GM만 가능합니다.", 403);
 
+    await ensureSupportTables(env);
+    const existing = await env.DB.prepare(`
+      SELECT * FROM inquiry_archives WHERE archive_number = ? LIMIT 1
+    `).bind(archiveNumber).first();
+    if (!existing) return errorResponse("기록지를 찾을 수 없습니다.", 404);
+
+    const data = await request.json();
+    const nextTitle = data.title !== undefined ? String(data.title).trim() : existing.title;
+    const nextContent = data.content !== undefined ? String(data.content).trim() : existing.content;
+    const nextReport = data.report !== undefined ? JSON.stringify(data.report) : existing.report_json;
+    const nowIso = new Date().toISOString();
+
+    await env.DB.prepare(`
+      UPDATE inquiry_archives
+      SET title = ?, content = ?, report_json = ?, updated_at = ?
+      WHERE archive_number = ?
+    `).bind(nextTitle, nextContent, nextReport, nowIso, archiveNumber).run();
+
+    await writeAuditLog(env, request, user, {
+      action: "INQUIRY_ARCHIVE_UPDATE",
+      targetType: "INQUIRY_ARCHIVE",
+      targetId: archiveNumber,
+      detail: { beforeTitle: existing.title, afterTitle: nextTitle }
+    });
+
+    return json({ success: true, message: "비공개 기록지가 수정되었습니다." });
+  } catch (error) {
+    console.error("비공개 기록지 수정 오류:", error);
+    return errorResponse("비공개 기록지 수정 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function deleteArchiveByMasterGM(request, env, archiveNumber) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
     if (!isMasterGM(user)) {
-      return errorResponse("비공개 기록지 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
+      return errorResponse("비공개 기록지 영구 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
     }
 
     await ensureSupportTables(env);
-
-    const decodedArchiveNo = decodeURIComponent(archiveNumber || "").trim();
-    const archive = await env.DB.prepare(`
+    const existing = await env.DB.prepare(`
       SELECT * FROM inquiry_archives WHERE archive_number = ? LIMIT 1
-    `).bind(decodedArchiveNo).first();
+    `).bind(archiveNumber).first();
+    if (!existing) return errorResponse("기록지를 찾을 수 없습니다.", 404);
 
-    if (!archive) {
-      return errorResponse("삭제할 기록지를 찾을 수 없습니다.", 404);
-    }
-
-    // R2 첨부 이미지 파일 함께 삭제
-    if (env.INQUIRY_BUCKET) {
-      try {
-        const urls = new Set(safeParseJson(archive.attachments_json, []));
-        const archivedMsgs = safeParseJson(archive.messages_json, []);
-        for (const m of archivedMsgs) {
-          for (const u of safeParseJson(m.attachments_json, [])) {
-            urls.add(u);
-          }
-        }
-
-        for (const url of urls) {
-          const match = String(url).match(/\/api\/attachments\/([^/?#]+)/);
-          if (match && match[1]) {
-            await env.INQUIRY_BUCKET.delete(decodeURIComponent(match[1]));
-          }
-        }
-      } catch (r2Err) {
-        console.error("기록지 R2 첨부파일 정리 경고:", r2Err);
-      }
-    }
-
-    const inquiryId = archive.inquiry_id;
-
-    await env.DB.batch([
-      env.DB.prepare(`DELETE FROM inquiry_archives WHERE archive_number = ?`).bind(decodedArchiveNo),
-      env.DB.prepare(`DELETE FROM inquiry_messages WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiry_collaborators WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiry_reports WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM notifications WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiries WHERE id = ?`).bind(inquiryId)
-    ]);
+    await env.DB.prepare(`
+      DELETE FROM inquiry_archives WHERE archive_number = ?
+    `).bind(archiveNumber).run();
 
     await writeAuditLog(env, request, user, {
-      action: "ARCHIVE_MASTER_DELETE",
+      action: "INQUIRY_ARCHIVE_DELETE",
       targetType: "INQUIRY_ARCHIVE",
-      targetId: decodedArchiveNo,
-      detail: {
-        inquiryId,
-        authorGamertag: archive.author_gamertag,
-        title: archive.title
-      }
+      targetId: archiveNumber,
+      detail: { deletedTitle: existing.title, authorGamertag: existing.author_gamertag }
     });
 
-    return json({
-      success: true,
-      message: `기록지 [${decodedArchiveNo}] 및 관련 데이터가 영구 삭제되었습니다.`
-    });
+    return json({ success: true, message: "비공개 기록지가 영구 삭제되었습니다." });
   } catch (error) {
-    console.error("최초 관리자 기록지 삭제 오류:", error);
-    return errorResponse("기록지 삭제 중 오류가 발생했습니다.", 500);
+    console.error("비공개 기록지 삭제 오류:", error);
+    return errorResponse("비공개 기록지 삭제 중 오류가 발생했습니다.", 500);
   }
 }
 
@@ -3100,134 +2442,158 @@ async function getMonthlyStats(request, env) {
   try {
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
-    if (!user.canViewStats && !isGM(user)) {
-      return errorResponse("월별 실적 열람 권한이 없습니다.", 403);
-    }
 
     await ensureSupportTables(env);
 
+    const permRow = await env.DB.prepare(`
+      SELECT user_id FROM stats_view_permissions WHERE user_id = ? LIMIT 1
+    `).bind(user.id).first();
+
+    if (!isGM(user) && !permRow) {
+      return errorResponse("월별 응대 실적 열람 권한이 없습니다.", 403);
+    }
+
     const url = new URL(request.url);
-    const currentParts = getKstDateParts(new Date());
-    const yearMonth = String(url.searchParams.get("month") || currentParts.yearMonth).trim();
-    const year = String(url.searchParams.get("year") || yearMonth.slice(0, 4) || currentParts.year).trim();
+    const nowParts = getKstDateParts(new Date());
+    const yearMonth = String(url.searchParams.get("month") || nowParts.yearMonth).trim();
+    const targetYear = String(url.searchParams.get("year") || yearMonth.slice(0, 4) || nowParts.year).trim();
+
     const master = isMasterGM(user);
+    if (master && url.searchParams.get("year")) {
+      const allStatsRes = await env.DB.prepare(`
+        SELECT * FROM operator_monthly_stats
+        WHERE year_month LIKE ?
+        ORDER BY year_month ASC, operator_name ASC
+      `).bind(`${targetYear}-%`).all();
 
-    if (!/^\d{4}-\d{2}$/.test(yearMonth)) {
-      return errorResponse("올바른 월(YYYY-MM) 형식을 입력해 주세요.");
-    }
+      const usersRes = await env.DB.prepare(`
+        SELECT id, username, nickname, role FROM users
+      `).all();
 
-    const usersRes = await env.DB.prepare(`
-      SELECT id, username, nickname, role
-      FROM users
-    `).all();
-
-    const userMap = new Map();
-    for (const u of usersRes.results || []) {
-      const r = isMasterGM(u) ? "GM" : normalizeRole(u.role);
-      userMap.set(u.id, {
-        operatorId: u.id,
-        gamertag: u.username,
-        operatorName: u.nickname || u.username,
-        currentRole: r,
-        isFormer: r !== "MANAGER" && r !== "GM"
-      });
-    }
-
-    if (!master) {
-      const statsRes = await env.DB.prepare(`
-        SELECT * FROM operator_monthly_stats WHERE year_month = ?
-      `).bind(yearMonth).all();
-
-      const statsMap = new Map();
-      for (const s of statsRes.results || []) {
-        statsMap.set(s.operator_id, Number(s.handled_count || 0));
+      const activeUserMap = new Map();
+      for (const u of usersRes.results || []) {
+        activeUserMap.set(u.id, u);
       }
 
-      const managerItems = [];
-      for (const info of userMap.values()) {
-        if (info.currentRole === "MANAGER") {
-          managerItems.push({
-            operatorId: info.operatorId,
-            gamertag: info.gamertag,
-            operatorName: info.operatorName,
-            role: "MANAGER",
-            yearMonth,
-            handledCount: statsMap.get(info.operatorId) || 0
+      const staffRowsMap = new Map();
+
+      for (const u of usersRes.results || []) {
+        const r = normalizeRole(u.role);
+        if (r === "MANAGER" || r === "GM" || isMasterGM(u)) {
+          staffRowsMap.set(u.id, {
+            operatorId: u.id,
+            operatorName: u.nickname,
+            gamertag: u.username,
+            role: r,
+            roleLabel: isMasterGM(u) ? "최초GM" : r,
+            isFormer: false,
+            months: Array(12).fill(0),
+            totalCount: 0
           });
         }
       }
 
-      return json({
-        success: true,
-        isMasterView: false,
-        yearMonth,
-        items: managerItems
-      });
-    }
+      for (const st of allStatsRes.results || []) {
+        const parts = String(st.year_month || "").split("-");
+        const mIdx = Number(parts[1] || 0) - 1;
+        const cnt = Number(st.handled_count || 0);
+        const activeUser = activeUserMap.get(st.operator_id);
 
-    const yearStatsRes = await env.DB.prepare(`
-      SELECT *
-      FROM operator_monthly_stats
-      WHERE year_month LIKE ?
-    `).bind(`${year}-%`).all();
+        if (!staffRowsMap.has(st.operator_id)) {
+          staffRowsMap.set(st.operator_id, {
+            operatorId: st.operator_id,
+            operatorName: activeUser ? activeUser.nickname : st.operator_name,
+            gamertag: activeUser ? activeUser.username : "퇴사/변경자",
+            role: activeUser ? normalizeRole(activeUser.role) : "FORMER",
+            roleLabel: activeUser ? `${normalizeRole(activeUser.role)} (권한변경)` : "퇴사/전직",
+            isFormer: !activeUser || (normalizeRole(activeUser.role) !== "MANAGER" && normalizeRole(activeUser.role) !== "GM"),
+            months: Array(12).fill(0),
+            totalCount: 0
+          });
+        }
 
-    const matrixMap = new Map();
-
-    for (const info of userMap.values()) {
-      if (info.currentRole === "MANAGER" || info.currentRole === "GM") {
-        matrixMap.set(info.operatorId, {
-          operatorId: info.operatorId,
-          gamertag: info.gamertag,
-          operatorName: info.operatorName,
-          roleLabel: info.currentRole,
-          isFormer: false,
-          months: Array(12).fill(0),
-          totalCount: 0
-        });
-      }
-    }
-
-    for (const row of yearStatsRes.results || []) {
-      const mIdx = Number(String(row.year_month).split("-")[1]) - 1;
-      if (mIdx < 0 || mIdx > 11) continue;
-
-      if (!matrixMap.has(row.operator_id)) {
-        const uInfo = userMap.get(row.operator_id);
-        matrixMap.set(row.operator_id, {
-          operatorId: row.operator_id,
-          gamertag: uInfo ? uInfo.gamertag : row.operator_id.slice(0, 8),
-          operatorName: uInfo ? uInfo.operatorName : (row.operator_name || "탈퇴/변경자"),
-          roleLabel: `전직(${row.operator_role || "STAFF"})`,
-          isFormer: true,
-          months: Array(12).fill(0),
-          totalCount: 0
-        });
+        const entry = staffRowsMap.get(st.operator_id);
+        if (mIdx >= 0 && mIdx < 12) {
+          entry.months[mIdx] += cnt;
+        }
+        entry.totalCount = entry.months.reduce((a, b) => a + b, 0);
       }
 
-      const entry = matrixMap.get(row.operator_id);
-      const cnt = Number(row.handled_count || 0);
-      entry.months[mIdx] += cnt;
-      entry.totalCount += cnt;
+      const items = [...staffRowsMap.values()].sort((a, b) => b.totalCount - a.totalCount || a.operatorName.localeCompare(b.operatorName, "ko"));
+      return json({ success: true, year: targetYear, yearMonth, items });
     }
 
-    const selectedMonthIdx = Number(yearMonth.split("-")[1]) - 1;
-    const allItems = [...matrixMap.values()].map((entry) => ({
-      ...entry,
-      role: entry.roleLabel,
-      yearMonth,
-      handledCount: selectedMonthIdx >= 0 && selectedMonthIdx <= 11 ? entry.months[selectedMonthIdx] : 0
-    }));
+    const rows = await env.DB.prepare(`
+      SELECT * FROM operator_monthly_stats
+      WHERE year_month = ?
+      ORDER BY handled_count DESC, operator_name ASC
+    `).bind(yearMonth).all();
+
+    const usersRes = await env.DB.prepare(`SELECT id, username, nickname FROM users`).all();
+    const tagMap = new Map((usersRes.results || []).map((u) => [u.id, u.username]));
 
     return json({
       success: true,
-      isMasterView: true,
-      year,
       yearMonth,
-      items: allItems
+      items: (rows.results || []).map((r) => ({
+        id: r.id,
+        yearMonth: r.year_month,
+        operatorId: r.operator_id,
+        operatorName: r.operator_name,
+        gamertag: tagMap.get(r.operator_id) || "-",
+        operatorRole: r.operator_role,
+        handledCount: Number(r.handled_count || 0),
+        updatedAt: r.updated_at
+      }))
     });
   } catch (error) {
     console.error("월별 실적 조회 오류:", error);
-    return errorResponse("월별 실적을 불러오지 못했습니다.", 500);
+    return errorResponse("월별 응대 실적을 불러오지 못했습니다.", 500);
+  }
+}
+
+async function grantStatsPermission(request, env) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isGM(user)) return errorResponse("실적 열람 권한 부여는 GM만 가능합니다.", 403);
+
+    await ensureSupportTables(env);
+    const data = await request.json();
+    const targetUserId = String(data.userId || "").trim();
+    if (!targetUserId) return errorResponse("대상 회원을 선택해 주세요.");
+
+    if (data.revoke === true) {
+      await env.DB.prepare(`DELETE FROM stats_view_permissions WHERE user_id = ?`).bind(targetUserId).run();
+      await writeAuditLog(env, request, user, {
+        action: "STATS_PERMISSION_REVOKE",
+        targetType: "USER",
+        targetId: targetUserId,
+        detail: {}
+      });
+      return json({ success: true, message: "실적 열람 권한이 회수되었습니다." });
+    }
+
+    await env.DB.prepare(`
+      INSERT INTO stats_view_permissions (user_id, granted_by_id, granted_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        granted_by_id = excluded.granted_by_id,
+        granted_at = excluded.granted_at
+    `).bind(targetUserId, user.id, new Date().toISOString()).run();
+
+    await writeAuditLog(env, request, user, {
+      action: "STATS_PERMISSION_GRANT",
+      targetType: "USER",
+      targetId: targetUserId,
+      detail: {}
+    });
+
+    return json({ success: true, message: "월별 응대 실적 열람 권한이 부여되었습니다." });
+  } catch (error) {
+    console.error("실적 권한 부여 오류:", error);
+    return errorResponse("실적 열람 권한 처리 중 오류가 발생했습니다.", 500);
   }
 }
 
@@ -3237,12 +2603,11 @@ async function listNotifications(request, env) {
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
 
     await ensureSupportTables(env);
-
     const rows = await env.DB.prepare(`
       SELECT *
       FROM notifications
       WHERE recipient_id = ?
-      ORDER BY created_at DESC
+      ORDER BY datetime(created_at) DESC, rowid DESC
       LIMIT 60
     `).bind(user.id).all();
 
@@ -3259,68 +2624,60 @@ async function listNotifications(request, env) {
       createdAt: n.created_at
     }));
 
+    const unreadCount = list.filter((n) => !n.isRead).length;
+
     return json({
       success: true,
-      unreadCount: list.filter((i) => !i.isRead).length,
+      unreadCount,
       notifications: list
     });
   } catch (error) {
-    console.error("알림 조회 오류:", error);
-    return errorResponse("알림을 불러오지 못했습니다.", 500);
+    console.error("알림 목록 조회 오류:", error);
+    return errorResponse("알림 목록을 불러오지 못했습니다.", 500);
   }
 }
 
-async function markNotificationRead(request, env) {
+async function markNotificationsRead(request, env) {
   try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
 
     await ensureSupportTables(env);
+    const data = await request.json().catch(() => ({}));
 
-    const data = await request.json();
     if (data.all === true) {
       await env.DB.prepare(`
         UPDATE notifications SET is_read = 1 WHERE recipient_id = ?
       `).bind(user.id).run();
-    } else {
-      const id = String(data.id || "").trim();
-      if (!id) return errorResponse("알림 ID가 필요합니다.");
+    } else if (data.id) {
       await env.DB.prepare(`
         UPDATE notifications SET is_read = 1 WHERE id = ? AND recipient_id = ?
-      `).bind(id, user.id).run();
+      `).bind(String(data.id), user.id).run();
     }
 
-    return json({ success: true, message: "알림 읽음 처리되었습니다." });
+    return json({ success: true, message: "알림 읽음 처리가 완료되었습니다." });
   } catch (error) {
     console.error("알림 읽음 처리 오류:", error);
-    return errorResponse("알림 처리 중 오류가 발생했습니다.", 500);
+    return errorResponse("알림 읽음 처리 중 오류가 발생했습니다.", 500);
   }
 }
 
-async function subscribePush(request, env) {
+async function savePushSubscription(request, env) {
   try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
 
     await ensureSupportTables(env);
-
     const data = await request.json();
-    const subscription = data.subscription;
-    const endpoint = String(subscription?.endpoint || "").trim();
-
+    const sub = data.subscription || {};
+    const endpoint = String(sub.endpoint || data.endpoint || "").trim();
     if (!endpoint) {
-      return errorResponse("유효한 브라우저 푸시 구독 정보가 필요합니다.");
+      return errorResponse("푸시 구독 정보가 올바르지 않습니다.");
     }
 
-    const now = new Date().toISOString();
+    const nowIso = new Date().toISOString();
     await env.DB.prepare(`
       INSERT INTO push_subscriptions (id, user_id, endpoint, subscription_json, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -3328,130 +2685,612 @@ async function subscribePush(request, env) {
         user_id = excluded.user_id,
         subscription_json = excluded.subscription_json,
         updated_at = excluded.updated_at
-    `).bind(crypto.randomUUID(), user.id, endpoint, JSON.stringify(subscription), now, now).run();
+    `).bind(
+      crypto.randomUUID(),
+      user.id,
+      endpoint,
+      JSON.stringify(sub),
+      nowIso,
+      nowIso
+    ).run();
 
-    return json({ success: true, message: "브라우저 푸시 알림이 등록되었습니다." }, 201);
+    return json({ success: true, message: "푸시 알림 구독이 등록되었습니다." });
   } catch (error) {
-    console.error("푸시 구독 오류:", error);
-    return errorResponse("푸시 구독 저장에 실패했습니다.", 500);
+    console.error("푸시 구독 저장 오류:", error);
+    return errorResponse("푸시 구독 저장 중 오류가 발생했습니다.", 500);
   }
 }
 
-/* =========================
-   R2 INQUIRY ATTACHMENT SYSTEM
-========================= */
-
-const ALLOWED_IMAGE_TYPES = new Map([
-  ["image/jpeg", "jpg"],
-  ["image/png", "png"],
-  ["image/webp", "webp"],
-  ["image/gif", "gif"]
-]);
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB
-
-async function uploadInquiryImage(request, env) {
+async function listAuditLogs(request, env) {
   try {
-    if (!requireSameOrigin(request)) {
-      return errorResponse("잘못된 요청입니다.", 403);
-    }
-
     const user = await getCurrentUser(request, env);
-    if (!user) {
-      return errorResponse("로그인이 필요합니다.", 401);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isMasterGM(user)) {
+      return errorResponse("감사 로그는 최초 관리자(HWARIN1824)만 열람할 수 있습니다.", 403);
     }
 
-    if (!env.INQUIRY_BUCKET) {
-      return errorResponse("R2 스토리지(INQUIRY_BUCKET)가 바인딩되지 않았습니다.", 500);
+    await ensureSupportTables(env);
+    const rows = await env.DB.prepare(`
+      SELECT *
+      FROM audit_logs
+      ORDER BY datetime(created_at) DESC, rowid DESC
+      LIMIT 300
+    `).all();
+
+    return json({
+      success: true,
+      logs: (rows.results || []).map((l) => ({
+        id: l.id,
+        actorId: l.actor_id,
+        actorName: l.actor_name,
+        actorRole: l.actor_role,
+        action: l.action,
+        targetType: l.target_type,
+        targetId: l.target_id,
+        detail: safeParseJson(l.detail_json, {}),
+        ipAddress: l.ip_address,
+        createdAt: l.created_at
+      }))
+    });
+  } catch (error) {
+    console.error("감사 로그 조회 오류:", error);
+    return errorResponse("감사 로그를 불러오지 못했습니다.", 500);
+  }
+}
+
+async function deleteAuditLogById(request, env, logId) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isMasterGM(user)) {
+      return errorResponse("감사 로그 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
     }
 
-    const contentTypeHeader = request.headers.get("Content-Type") || "";
-    if (!contentTypeHeader.includes("multipart/form-data")) {
-      return errorResponse("파일 업로드 형식이 올바르지 않습니다.", 400);
+    await ensureSupportTables(env);
+    const existing = await env.DB.prepare(`SELECT id FROM audit_logs WHERE id = ? LIMIT 1`).bind(logId).first();
+    if (!existing) return errorResponse("삭제할 감사 로그를 찾을 수 없습니다.", 404);
+
+    await env.DB.prepare(`DELETE FROM audit_logs WHERE id = ?`).bind(logId).run();
+    return json({ success: true, message: "선택한 감사 로그가 영구 삭제되었습니다." });
+  } catch {
+    return errorResponse("감사 로그 삭제 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function clearAllAuditLogs(request, env) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isMasterGM(user)) {
+      return errorResponse("감사 로그 일괄 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
     }
 
-    const formData = await request.formData();
-    const file = formData.get("file");
+    await ensureSupportTables(env);
+    await env.DB.prepare(`DELETE FROM audit_logs`).run();
+    return json({ success: true, message: "모든 감사 로그가 일괄 영구 삭제되었습니다." });
+  } catch {
+    return errorResponse("감사 로그 일괄 삭제 중 오류가 발생했습니다.", 500);
+  }
+}
 
-    if (!file || typeof file === "string") {
-      return errorResponse("업로드할 이미지 파일을 선택해 주세요.", 400);
+async function deleteMemberByMasterGM(request, env, targetUserId) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const actor = await getCurrentUser(request, env);
+    if (!actor) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isMasterGM(actor)) {
+      return errorResponse("회원 계정 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
     }
 
-    const ext = ALLOWED_IMAGE_TYPES.get(file.type);
-    if (!ext) {
-      return errorResponse("JPG, PNG, WEBP, GIF 형식의 이미지만 업로드할 수 있습니다.", 400);
+    const targetUser = await env.DB.prepare(`
+      SELECT id, username, nickname, email, role FROM users WHERE id = ? LIMIT 1
+    `).bind(targetUserId).first();
+
+    if (!targetUser) return errorResponse("삭제할 회원을 찾을 수 없습니다.", 404);
+    if (isMasterGM(targetUser)) {
+      return errorResponse("최초 관리자 계정은 삭제할 수 없습니다.", 400);
     }
 
-    if (file.size > MAX_IMAGE_BYTES) {
-      return errorResponse("이미지 용량은 최대 5MB까지만 업로드할 수 있습니다.", 400);
-    }
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(targetUserId),
+      env.DB.prepare(`DELETE FROM notifications WHERE recipient_id = ?`).bind(targetUserId),
+      env.DB.prepare(`DELETE FROM stats_view_permissions WHERE user_id = ?`).bind(targetUserId),
+      env.DB.prepare(`DELETE FROM users WHERE id = ?`).bind(targetUserId)
+    ]);
 
-    const { ymd } = getKstDateParts(new Date());
-    const key = `${ymd}_${user.id}_${crypto.randomUUID()}.${ext}`;
-    const arrayBuffer = await file.arrayBuffer();
-
-    await env.INQUIRY_BUCKET.put(key, arrayBuffer, {
-      httpMetadata: {
-        contentType: file.type,
-        cacheControl: "private, max-age=3600"
-      },
-      customMetadata: {
-        uploaderId: user.id,
-        uploaderUsername: user.username,
-        originalName: String(file.name || "image").slice(0, 120)
+    await writeAuditLog(env, request, actor, {
+      action: "USER_ACCOUNT_DELETE",
+      targetType: "USER",
+      targetId: targetUserId,
+      detail: {
+        deletedUsername: targetUser.username,
+        deletedNickname: targetUser.nickname,
+        deletedRole: targetUser.role
       }
     });
 
     return json({
       success: true,
-      url: `/api/attachments/${encodeURIComponent(key)}`,
-      key
-    }, 201);
-  } catch (error) {
-    console.error("R2 이미지 업로드 오류:", error);
-    return errorResponse("이미지 업로드 중 오류가 발생했습니다.", 500);
-  }
-}
-
-async function getInquiryAttachment(request, env, rawKey) {
-  try {
-    const user = await getCurrentUser(request, env);
-    if (!user) {
-      return errorResponse("로그인이 필요합니다.", 401);
-    }
-
-    if (!env.INQUIRY_BUCKET) {
-      return errorResponse("R2 스토리지(INQUIRY_BUCKET)가 바인딩되지 않았습니다.", 500);
-    }
-
-    const key = decodeURIComponent(rawKey || "").trim();
-    if (!key || key.includes("..") || key.includes("/")) {
-      return errorResponse("잘못된 파일 경로입니다.", 400);
-    }
-
-    const object = await env.INQUIRY_BUCKET.get(key);
-    if (!object) {
-      return errorResponse("첨부 이미지를 찾을 수 없습니다.", 404);
-    }
-
-    // 보안 열람 권한 검증: GM(또는 최초관리자), MANAGER, 또는 본인 업로드 파일만 허용
-    const uploaderId = object.customMetadata?.uploaderId;
-    const isStaff = isGM(user) || isManager(user);
-    if (!isStaff && uploaderId && uploaderId !== user.id) {
-      return errorResponse("해당 첨부파일을 열람할 권한이 없습니다.", 403);
-    }
-
-    const headers = new Headers();
-    object.writeHttpMetadata(headers);
-    headers.set("etag", object.httpEtag);
-    headers.set("Cache-Control", "private, max-age=3600");
-    headers.set("X-Content-Type-Options", "nosniff");
-
-    return new Response(object.body, {
-      status: 200,
-      headers
+      message: `${targetUser.nickname}(${targetUser.username}) 회원 계정이 영구 삭제되었습니다.`
     });
   } catch (error) {
-    console.error("R2 이미지 조회 오류:", error);
-    return errorResponse("첨부 이미지를 불러오지 못했습니다.", 500);
+    console.error("회원 삭제 오류:", error);
+    return errorResponse("회원 계정 삭제 중 오류가 발생했습니다.", 500);
   }
 }
+
+/* =========================
+   AUTH & USER HELPERS
+========================= */
+
+function parseCookies(request) {
+  const cookieHeader = request.headers.get("Cookie") || "";
+  const cookies = {};
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    cookies[key] = decodeURIComponent(val);
+  }
+  return cookies;
+}
+
+function createSessionCookie(token, maxAge = SESSION_DURATION) {
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
+}
+
+function clearSessionCookie() {
+  return `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
+}
+
+function generateSessionToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashPassword(password, salt = null) {
+  const enc = new TextEncoder();
+  const usedSalt = salt || Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const keyMaterial = await crypto.subtle.importKey("raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(usedSalt), iterations: 100000, hash: "SHA-256" }, keyMaterial, 256);
+  const hashHex = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${usedSalt}:${hashHex}`;
+}
+
+async function verifyPassword(password, storedHash) {
+  if (!storedHash || !storedHash.includes(":")) return false;
+  const [salt, originalHash] = storedHash.split(":");
+  const computed = await hashPassword(password, salt);
+  const [, computedHash] = computed.split(":");
+  return computedHash === originalHash;
+}
+
+async function getCurrentUser(request, env) {
+  const cookies = parseCookies(request);
+  const token = cookies[SESSION_COOKIE];
+  if (!token) return null;
+
+  const session = await env.DB.prepare(`SELECT user_id, expires_at FROM sessions WHERE token = ? LIMIT 1`).bind(token).first();
+  if (!session) return null;
+  if (new Date(session.expires_at) <= new Date()) {
+    await env.DB.prepare(`DELETE FROM sessions WHERE token = ?`).bind(token).run();
+    return null;
+  }
+
+  const user = await env.DB.prepare(`SELECT id, email, username, nickname, role, created_at FROM users WHERE id = ? LIMIT 1`).bind(session.user_id).first();
+  if (!user) return null;
+
+  const master = isMasterGM(user);
+  const role = master ? "GM" : normalizeRole(user.role);
+
+  await ensureSupportTables(env);
+  const permRow = await env.DB.prepare(`SELECT user_id FROM stats_view_permissions WHERE user_id = ? LIMIT 1`).bind(user.id).first();
+
+  return {
+    id: user.id,
+    email: user.email,
+    username: user.username,
+    nickname: user.nickname,
+    role,
+    roleName: master ? "GM (최초관리자)" : (ROLE_NAMES[role] || role),
+    isMasterGM: master,
+    canManageRoles: isGM({ ...user, role }),
+    canViewArchive: isGM({ ...user, role }),
+    canViewStats: isGM({ ...user, role }) || Boolean(permRow),
+    createdAt: user.created_at
+  };
+}
+
+async function sendVerificationCode(request, env) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    await ensureVerificationTable(env);
+
+    const data = await request.json();
+    const email = String(data.email || "").trim().toLowerCase();
+    if (!email || !email.includes("@") || email.length > 120) return errorResponse("올바른 이메일 주소를 입력해 주세요.");
+
+    const existing = await env.DB.prepare(`SELECT id FROM users WHERE lower(email) = ? LIMIT 1`).bind(email).first();
+    if (existing) return errorResponse("이미 가입된 이메일 주소입니다.");
+
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+    await env.DB.prepare(`
+      INSERT INTO email_verifications (email, code, verified, expires_at)
+      VALUES (?, ?, 0, ?)
+      ON CONFLICT(email) DO UPDATE SET code = excluded.code, verified = 0, expires_at = excluded.expires_at
+    `).bind(email, code, expiresAt).run();
+
+    if (!env.RESEND_API_KEY) return errorResponse("이메일 발송 서비스(RESEND_API_KEY)가 설정되지 않았습니다.", 500);
+
+    const resendRes = await fetch("[https://api.resend.com/emails](https://api.resend.com/emails)", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: env.SENDER_EMAIL || "onboarding@resend.dev",
+        to: [email],
+        subject: "[SELERIA FARM] 회원가입 이메일 인증번호",
+        html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;"><h2 style="margin:0 0 12px;color:#111827;">SELERIA FARM 이메일 인증</h2><p style="margin:0 0 16px;color:#4b5563;">회원가입을 완료하려면 아래 인증번호 6자리를 입력해 주세요.</p><div style="font-size:28px;font-weight:700;letter-spacing:8px;padding:14px;text-align:center;background:#f3f4f6;border-radius:8px;color:#111827;">${code}</div><p style="margin:16px 0 0;font-size:12px;color:#6b7280;">인증번호는 10분간 유효합니다.</p></div>`
+      })
+    });
+
+    if (!resendRes.ok) {
+      const errText = await resendRes.text();
+      console.error("Resend 발송 실패:", errText);
+      return errorResponse("인증번호 이메일 발송에 실패했습니다.", 502);
+    }
+
+    return json({ success: true, message: "인증번호가 이메일로 발송되었습니다. (10분간 유효)" });
+  } catch (error) {
+    console.error("인증번호 발송 오류:", error);
+    return errorResponse("인증번호 발송 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function verifyEmailCode(request, env) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    await ensureVerificationTable(env);
+
+    const data = await request.json();
+    const email = String(data.email || "").trim().toLowerCase();
+    const code = String(data.code || "").trim();
+    if (!email || !code) return errorResponse("이메일과 인증번호를 입력해 주세요.");
+
+    const record = await env.DB.prepare(`SELECT email, code, verified, expires_at FROM email_verifications WHERE email = ? LIMIT 1`).bind(email).first();
+    if (!record) return errorResponse("인증번호 요청 내역이 없습니다. 먼저 인증받기를 눌러주세요.");
+    if (new Date(record.expires_at) <= new Date()) return errorResponse("인증번호가 만료되었습니다. 다시 요청해 주세요.");
+    if (record.code !== code) return errorResponse("인증번호가 일치하지 않습니다.");
+
+    await env.DB.prepare(`UPDATE email_verifications SET verified = 1 WHERE email = ?`).bind(email).run();
+    return json({ success: true, message: "이메일 인증이 완료되었습니다." });
+  } catch (error) {
+    console.error("인증번호 확인 오류:", error);
+    return errorResponse("인증번호 확인 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function register(request, env) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    await ensureVerificationTable(env);
+
+    const data = await request.json();
+    const email = String(data.email || "").trim().toLowerCase();
+    const username = String(data.username || "").trim();
+    const nickname = String(data.nickname || "").trim();
+    const password = String(data.password || "");
+    const passwordConfirm = String(data.passwordConfirm ?? data.password ?? "");
+
+    if (!email || !username || !nickname || !password) return errorResponse("모든 필수 항목을 입력해 주세요.");
+    if (password !== passwordConfirm) return errorResponse("비밀번호가 일치하지 않습니다.");
+    if (!/^[A-Za-z0-9_ ]{2,20}$/.test(username)) return errorResponse("Xbox 게이머태그는 영문, 숫자, 밑줄(_), 공백 2~20자만 가능합니다.");
+    if (nickname.length < 2 || nickname.length > 20) return errorResponse("닉네임은 2~20자 이내로 입력해 주세요.");
+    if (password.length < 8) return errorResponse("비밀번호는 8자 이상이어야 합니다.");
+
+    const verification = await env.DB.prepare(`SELECT email, verified, expires_at FROM email_verifications WHERE email = ? LIMIT 1`).bind(email).first();
+    if (!verification || Number(verification.verified) !== 1) return errorResponse("이메일 인증이 완료되지 않았습니다.");
+    if (new Date(verification.expires_at) <= new Date()) return errorResponse("이메일 인증 유효시간이 만료되었습니다. 다시 인증해 주세요.");
+
+    const existingUser = await env.DB.prepare(`SELECT id FROM users WHERE lower(username) = lower(?) OR lower(email) = ? LIMIT 1`).bind(username, email).first();
+    if (existingUser) return errorResponse("이미 사용 중인 게이머태그 또는 이메일입니다.");
+
+    const passwordHash = await hashPassword(password);
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const assignedRole = username.toLowerCase() === MASTER_GM_USERNAME.toLowerCase() ? "GM" : "USER";
+
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO users (id, email, username, nickname, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(id, email, username, nickname, passwordHash, assignedRole, now),
+      env.DB.prepare(`DELETE FROM email_verifications WHERE email = ?`).bind(email)
+    ]);
+
+    return json({ success: true, message: "회원가입이 완료되었습니다.", user: { id, email, username, nickname, role: assignedRole, createdAt: now } }, 201);
+  } catch (error) {
+    console.error("회원가입 오류:", error);
+    return errorResponse("회원가입 처리 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function login(request, env) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const data = await request.json();
+    const username = String(data.username || "").trim();
+    const password = String(data.password || "");
+    if (!username || !password) return errorResponse("게이머태그(아이디)와 비밀번호를 모두 입력해 주세요.");
+
+    const user = await env.DB.prepare(`SELECT id, email, username, nickname, password_hash, role, created_at FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?) LIMIT 1`).bind(username, username).first();
+    if (!user) return errorResponse("존재하지 않는 계정입니다.", 401);
+
+    const valid = await verifyPassword(password, user.password_hash);
+    if (!valid) return errorResponse("비밀번호가 올바르지 않습니다.", 401);
+
+    let effectiveRole = normalizeRole(user.role);
+    if (isMasterGM(user) && effectiveRole !== "GM") {
+      effectiveRole = "GM";
+      await env.DB.prepare(`UPDATE users SET role = 'GM' WHERE id = ?`).bind(user.id).run();
+    }
+
+    const token = generateSessionToken();
+    const expiresAt = new Date(Date.now() + SESSION_DURATION * 1000).toISOString();
+    await env.DB.prepare(`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)`).bind(token, user.id, expiresAt).run();
+
+    const master = isMasterGM(user);
+    return json({
+      success: true,
+      message: "로그인되었습니다.",
+      user: {
+        id: user.id,
+        email: user.email,
+        username: user.username,
+        nickname: user.nickname,
+        role: effectiveRole,
+        roleName: master ? "GM (최초관리자)" : (ROLE_NAMES[effectiveRole] || effectiveRole),
+        isMasterGM: master,
+        canManageRoles: isGM({ ...user, role: effectiveRole }),
+        createdAt: user.created_at
+      }
+    }, 200, { "Set-Cookie": createSessionCookie(token) });
+  } catch (error) {
+    console.error("로그인 오류:", error);
+    return errorResponse("로그인 처리 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function me(request, env) {
+  try {
+    const user = await getCurrentUser(request, env);
+    if (!user) return json({ success: true, loggedIn: false, user: null });
+    return json({ success: true, loggedIn: true, user });
+  } catch (error) {
+    console.error("세션 확인 오류:", error);
+    return json({ success: true, loggedIn: false, user: null });
+  }
+}
+
+async function logout(request, env) {
+  try {
+    const cookies = parseCookies(request);
+    const token = cookies[SESSION_COOKIE];
+    if (token) await env.DB.prepare(`DELETE FROM sessions WHERE token = ?`).bind(token).run();
+    return json({ success: true, message: "로그아웃되었습니다." }, 200, { "Set-Cookie": clearSessionCookie() });
+  } catch (error) {
+    console.error("로그아웃 오류:", error);
+    return json({ success: true, message: "로그아웃되었습니다." }, 200, { "Set-Cookie": clearSessionCookie() });
+  }
+}
+
+async function updateNickname(request, env) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const currentUser = await getCurrentUser(request, env);
+    if (!currentUser) return errorResponse("로그인이 필요합니다.", 401);
+
+    const data = await request.json();
+    const nickname = String(data.nickname || "").trim();
+    if (nickname.length < 2 || nickname.length > 20) return errorResponse("닉네임은 2~20자 이내로 입력해 주세요.");
+
+    await env.DB.prepare(`UPDATE users SET nickname = ? WHERE id = ?`).bind(nickname, currentUser.id).run();
+    return json({ success: true, message: "닉네임이 변경되었습니다.", user: { ...currentUser, nickname } });
+  } catch (error) {
+    console.error("닉네임 변경 오류:", error);
+    return errorResponse("닉네임 변경 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function listMembers(request, env) {
+  try {
+    const currentUser = await getCurrentUser(request, env);
+    if (!currentUser) return errorResponse("로그인이 필요합니다.", 401);
+    if (!canManageRoles(currentUser)) return errorResponse("회원 및 권한 관리 권한이 없습니다.", 403);
+
+    const rows = await env.DB.prepare(`SELECT id, email, username, nickname, role, created_at FROM users ORDER BY datetime(created_at) DESC`).all();
+    return json({
+      success: true,
+      members: (rows.results || []).map((u) => ({
+        id: u.id,
+        email: u.email,
+        username: u.username,
+        nickname: u.nickname,
+        role: isMasterGM(u) ? "GM" : normalizeRole(u.role),
+        isMasterGM: isMasterGM(u),
+        createdAt: u.created_at
+      }))
+    });
+  } catch (error) {
+    console.error("회원 목록 조회 오류:", error);
+    return errorResponse("회원 목록을 불러오지 못했습니다.", 500);
+  }
+}
+
+async function updateMemberRole(request, env) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    const currentUser = await getCurrentUser(request, env);
+    if (!currentUser) return errorResponse("로그인이 필요합니다.", 401);
+    if (!canManageRoles(currentUser)) return errorResponse("회원 권한 변경 권한이 없습니다.", 403);
+
+    const data = await request.json();
+    const userId = String(data.userId || "").trim();
+    const nextRole = String(data.role || "").trim().toUpperCase();
+
+    if (!userId || !ROLES.includes(nextRole)) return errorResponse("올바른 대상 회원과 등급(GM, MANAGER, GUIDE, USER)을 선택해 주세요.");
+
+    const targetUser = await env.DB.prepare(`SELECT id, username, nickname, role FROM users WHERE id = ? LIMIT 1`).bind(userId).first();
+    if (!targetUser) return errorResponse("대상 회원을 찾을 수 없습니다.", 404);
+    if (isMasterGM(targetUser)) return errorResponse("최초 관리자 계정의 등급은 변경할 수 없습니다.", 403);
+
+    const prevRole = normalizeRole(targetUser.role);
+    await env.DB.prepare(`UPDATE users SET role = ? WHERE id = ?`).bind(nextRole, userId).run();
+
+    await writeAuditLog(env, request, currentUser, {
+      action: "USER_ROLE_UPDATE",
+      targetType: "USER",
+      targetId: userId,
+      detail: { targetUsername: targetUser.username, targetNickname: targetUser.nickname, prevRole, nextRole }
+    });
+
+    return json({ success: true, message: "회원 등급이 변경되었습니다.", member: { id: targetUser.id, username: targetUser.username, nickname: targetUser.nickname, role: nextRole } });
+  } catch (error) {
+    console.error("회원 등급 변경 오류:", error);
+    return errorResponse("회원 등급 변경 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function handleApi(request, env, pathname) {
+  const method = request.method.toUpperCase();
+
+  if (pathname === "/api/health" && method === "GET") return json({ ok: true, service: "seleria-farm-worker" });
+  if (pathname === "/api/cache/meta" && method === "GET") return getCacheMeta(request, env);
+  if (pathname === "/api/admin/cache/clear" && method === "POST") return clearAdminSelectedCache(request, env);
+
+  if (pathname === "/api/send-code" && method === "POST") return sendVerificationCode(request, env);
+  if (pathname === "/api/verify-code" && method === "POST") return verifyEmailCode(request, env);
+  if (pathname === "/api/register" && method === "POST") return register(request, env);
+  if (pathname === "/api/login" && method === "POST") return login(request, env);
+  if (pathname === "/api/me" && method === "GET") return me(request, env);
+  if (pathname === "/api/logout" && method === "POST") return logout(request, env);
+  if (pathname === "/api/profile/nickname" && method === "POST") return updateNickname(request, env);
+
+  if (pathname === "/api/admin/members" && method === "GET") return listMembers(request, env);
+  if (pathname === "/api/admin/members/role" && method === "POST") return updateMemberRole(request, env);
+  const memberDeleteMatch = pathname.match(/^\/api\/admin\/members\/([^/]+)$/);
+  if (memberDeleteMatch && method === "DELETE") return deleteMemberByMasterGM(request, env, decodeURIComponent(memberDeleteMatch[1]));
+
+  const boardRoutes = [
+    { prefix: "/api/notices", type: "notice" },
+    { prefix: "/api/events", type: "event" },
+    { prefix: "/api/community", type: "community" }
+  ];
+
+  for (const br of boardRoutes) {
+    if (pathname === br.prefix && method === "GET") return listRichPosts(request, env, br.type);
+    if (pathname === br.prefix && method === "POST") return createRichPost(request, env, br.type);
+
+    const itemMatch = pathname.match(new RegExp(`^${br.prefix}/([^/]+)$`));
+    if (itemMatch && method === "PUT") return updateRichPost(request, env, br.type, decodeURIComponent(itemMatch[1]));
+    if (itemMatch && method === "DELETE") return deleteRichPost(request, env, br.type, decodeURIComponent(itemMatch[1]));
+
+    const cListMatch = pathname.match(new RegExp(`^${br.prefix}/([^/]+)/comments$`));
+    if (cListMatch && method === "GET") return listRichComments(request, env, br.type, decodeURIComponent(cListMatch[1]));
+    if (cListMatch && method === "POST") return createRichComment(request, env, br.type, decodeURIComponent(cListMatch[1]));
+
+    const cDelMatch = pathname.match(new RegExp(`^${br.prefix}/([^/]+)/comments/([^/]+)$`));
+    if (cDelMatch && method === "DELETE") {
+      return deleteRichComment(request, env, br.type, decodeURIComponent(cDelMatch[1]), decodeURIComponent(cDelMatch[2]));
+    }
+  }
+
+  const noticeReadMatch = pathname.match(/^\/api\/notices\/([^/]+)\/read$/);
+  if (noticeReadMatch && method === "POST") return markNoticeRead(request, env, decodeURIComponent(noticeReadMatch[1]));
+
+  if (pathname === "/api/staff-guides" && method === "GET") return listStaffGuides(request, env);
+  if (pathname === "/api/staff-guides" && method === "POST") return createStaffGuide(request, env);
+  const sgMatch = pathname.match(/^\/api\/staff-guides\/([^/]+)$/);
+  if (sgMatch && method === "PUT") return updateStaffGuide(request, env, decodeURIComponent(sgMatch[1]));
+  if (sgMatch && method === "DELETE") return deleteStaffGuide(request, env, decodeURIComponent(sgMatch[1]));
+  const sgReadMatch = pathname.match(/^\/api\/staff-guides\/([^/]+)\/read$/);
+  if (sgReadMatch && method === "POST") return markStaffGuideRead(request, env, decodeURIComponent(sgReadMatch[1]));
+
+  if (pathname === "/api/inquiries" && method === "GET") return listInquiries(request, env);
+  if (pathname === "/api/inquiries" && method === "POST") return createInquiry(request, env);
+
+  const inquiryDetailMatch = pathname.match(/^\/api\/inquiries\/([^/]+)$/);
+  if (inquiryDetailMatch && method === "GET") return getInquiryDetail(request, env, decodeURIComponent(inquiryDetailMatch[1]));
+
+  const claimMatch = pathname.match(/^\/api\/inquiries\/([^/]+)\/claim$/);
+  if (claimMatch && method === "POST") return claimInquiry(request, env, decodeURIComponent(claimMatch[1]));
+
+  const callGmMatch = pathname.match(/^\/api\/inquiries\/([^/]+)\/call-gm$/);
+  if (callGmMatch && method === "POST") return callGmForInquiry(request, env, decodeURIComponent(callGmMatch[1]));
+
+  const gmAssignMatch = pathname.match(/^\/api\/inquiries\/([^/]+)\/gm-assign$/);
+  if (gmAssignMatch && method === "POST") return assignGmDirect(request, env, decodeURIComponent(gmAssignMatch[1]));
+
+  const collabMatch = pathname.match(/^\/api\/inquiries\/([^/]+)\/collaborators$/);
+  if (collabMatch && method === "POST") return manageCollaborator(request, env, decodeURIComponent(collabMatch[1]));
+
+  const msgsMatch = pathname.match(/^\/api\/inquiries\/([^/]+)\/messages$/);
+  if (msgsMatch && method === "GET") return listInquiryMessages(request, env, decodeURIComponent(msgsMatch[1]));
+  if (msgsMatch && method === "POST") return sendInquiryMessage(request, env, decodeURIComponent(msgsMatch[1]));
+
+  const reportMatch = pathname.match(/^\/api\/inquiries\/([^/]+)\/reports$/);
+  if (reportMatch && method === "POST") return submitInquiryReport(request, env, decodeURIComponent(reportMatch[1]));
+
+  const completeMatch = pathname.match(/^\/api\/inquiries\/([^/]+)\/complete$/);
+  if (completeMatch && method === "POST") return completeInquiryToArchive(request, env, decodeURIComponent(completeMatch[1]));
+
+  const reviewMatch = pathname.match(/^\/api\/reports\/([^/]+)\/review$/);
+  if (reviewMatch && method === "POST") return reviewInquiryReport(request, env, decodeURIComponent(reviewMatch[1]));
+
+  if (pathname === "/api/archives" && method === "GET") return listArchives(request, env);
+  const archiveMatch = pathname.match(/^\/api\/archives\/([^/]+)$/);
+  if (archiveMatch && method === "PUT") return updateArchive(request, env, decodeURIComponent(archiveMatch[1]));
+  if (archiveMatch && method === "DELETE") return deleteArchiveByMasterGM(request, env, decodeURIComponent(archiveMatch[1]));
+
+  if (pathname === "/api/stats/monthly" && method === "GET") return getMonthlyStats(request, env);
+  if (pathname === "/api/stats/permissions" && method === "POST") return grantStatsPermission(request, env);
+
+  if (pathname === "/api/notifications" && method === "GET") return listNotifications(request, env);
+  if (pathname === "/api/notifications/read" && method === "POST") return markNotificationsRead(request, env);
+  if (pathname === "/api/push/subscribe" && method === "POST") return savePushSubscription(request, env);
+
+  if (pathname === "/api/audit-logs" && method === "GET") return listAuditLogs(request, env);
+  if (pathname === "/api/audit-logs" && method === "DELETE") return clearAllAuditLogs(request, env);
+  const auditDelMatch = pathname.match(/^\/api\/audit-logs\/([^/]+)$/);
+  if (auditDelMatch && method === "DELETE") return deleteAuditLogById(request, env, decodeURIComponent(auditDelMatch[1]));
+
+  if (pathname === "/api/upload/inquiry-image" && method === "POST") return uploadInquiryImage(request, env);
+  const mediaMatch = pathname.match(/^\/api\/media\/(.+)$/);
+  if (mediaMatch && method === "GET") return serveInquiryMedia(request, env, mediaMatch[1]);
+
+  return errorResponse("요청한 API 경로를 찾을 수 없습니다.", 404);
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+
+    if (pathname.startsWith("/api/")) {
+      return handleApi(request, env, pathname);
+    }
+
+    if (env.ASSETS && typeof env.ASSETS.fetch === "function") {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (assetRes.status !== 404 || pathname.includes(".")) {
+        return assetRes;
+      }
+      const indexUrl = new URL("/index.html", request.url);
+      return env.ASSETS.fetch(new Request(indexUrl.toString(), request));
+    }
+
+    return new Response("Not Found", { status: 404 });
+  }
+};
