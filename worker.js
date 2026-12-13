@@ -3451,39 +3451,61 @@ async function verifyPassword(password, storedHash) {
 }
 
 async function getCurrentUser(request, env) {
-  const cookies = parseCookies(request);
-  const token = cookies[SESSION_COOKIE];
-  if (!token) return null;
+  try {
+    const cookies = parseCookies(request);
+    const token = cookies[SESSION_COOKIE];
+    if (!token) return null;
 
-  const session = await env.DB.prepare(`SELECT user_id, expires_at FROM sessions WHERE token = ? LIMIT 1`).bind(token).first();
-  if (!session) return null;
-  if (new Date(session.expires_at) <= new Date()) {
-    await env.DB.prepare(`DELETE FROM sessions WHERE token = ?`).bind(token).run();
+    const session = await env.DB
+      .prepare(`SELECT user_id, expires_at FROM sessions WHERE token = ? LIMIT 1`)
+      .bind(token)
+      .first();
+    if (!session) return null;
+    if (new Date(session.expires_at) <= new Date()) {
+      await env.DB.prepare(`DELETE FROM sessions WHERE token = ?`).bind(token).run();
+      return null;
+    }
+
+    const user = await env.DB
+      .prepare(`SELECT id, email, username, nickname, role, created_at FROM users WHERE id = ? LIMIT 1`)
+      .bind(session.user_id)
+      .first();
+    if (!user) return null;
+
+    const master = isMasterGM(user);
+    const role = master ? "GM" : normalizeRole(user.role);
+
+    let hasStatsPerm = false;
+    try {
+      if (typeof ensureSupportTables === "function") {
+        await ensureSupportTables(env);
+      }
+      const permRow = await env.DB
+        .prepare(`SELECT user_id FROM stats_view_permissions WHERE user_id = ? LIMIT 1`)
+        .bind(user.id)
+        .first();
+      hasStatsPerm = Boolean(permRow);
+    } catch (permErr) {
+      console.error("stats_view_permissions 조회 경고:", permErr);
+    }
+
+    return {
+      id: user.id,
+      email: user.email,
+      username: user.username,
+      nickname: user.nickname,
+      role,
+      roleName: master ? "GM (최초관리자)" : (ROLE_NAMES[role] || role),
+      isMasterGM: master,
+      canManageRoles: isGM({ ...user, role }),
+      canViewArchive: isGM({ ...user, role }),
+      canViewStats: isGM({ ...user, role }) || hasStatsPerm,
+      createdAt: user.created_at
+    };
+  } catch (error) {
+    console.error("getCurrentUser 오류:", error);
     return null;
   }
-
-  const user = await env.DB.prepare(`SELECT id, email, username, nickname, role, created_at FROM users WHERE id = ? LIMIT 1`).bind(session.user_id).first();
-  if (!user) return null;
-
-  const master = isMasterGM(user);
-  const role = master ? "GM" : normalizeRole(user.role);
-
-  await ensureSupportTables(env);
-  const permRow = await env.DB.prepare(`SELECT user_id FROM stats_view_permissions WHERE user_id = ? LIMIT 1`).bind(user.id).first();
-
-  return {
-    id: user.id,
-    email: user.email,
-    username: user.username,
-    nickname: user.nickname,
-    role,
-    roleName: master ? "GM (최초관리자)" : (ROLE_NAMES[role] || role),
-    isMasterGM: master,
-    canManageRoles: isGM({ ...user, role }),
-    canViewArchive: isGM({ ...user, role }),
-    canViewStats: isGM({ ...user, role }) || Boolean(permRow),
-    createdAt: user.created_at
-  };
 }
 
 async function deliverVerificationEmail(env, { to, subject, html, code, purpose }) {
