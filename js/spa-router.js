@@ -598,6 +598,8 @@
             <select id="inquiryTypeSelect" style="padding:9px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);">
               ${typeOpts}
             </select>
+            <label style="font-size:0.85rem;">문의 제목 (선택)</label>
+            <input type="text" id="inquiryTitleInput" maxlength="200" placeholder="제목을 입력하지 않으면 유형으로 자동 지정됩니다." style="padding:9px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
             <label style="font-size:0.85rem;">문의 내용</label>
             <textarea id="inquiryContentInput" rows="5" maxlength="5000" required placeholder="문의하실 내용을 자세히 적어주세요." style="padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);"></textarea>
             <button type="submit" class="submit-button" style="margin-top:4px;">문의 등록</button>
@@ -630,13 +632,18 @@
       e.preventDefault();
       try {
         const inquiryType = document.getElementById("inquiryTypeSelect")?.value;
+        const title = String(document.getElementById("inquiryTitleInput")?.value || "").trim();
         const content = String(document.getElementById("inquiryContentInput")?.value || "").trim();
         const res = await apiFetch("/api/inquiries", {
           method: "POST",
-          body: { inquiryType, content }
+          body: { inquiryType, title, content }
         });
+        document.getElementById("inquiryTitleInput").value = "";
         document.getElementById("inquiryContentInput").value = "";
         await loadSupportInquiries(res.inquiry?.id || null);
+        await renderInquiryDrawer(
+          document.querySelector("#inquiryTypeTabs button.active")?.getAttribute("data-type") || "ALL"
+        );
       } catch (err) {
         alert(err.message);
       }
@@ -665,7 +672,9 @@
     });
 
     await loadSupportInquiries();
-    await renderInquiryDrawer();
+    await renderInquiryDrawer(
+      document.querySelector("#inquiryTypeTabs button.active")?.getAttribute("data-type") || "ALL"
+    );
   }
 
   async function loadSupportInquiries(focusId = null) {
@@ -677,6 +686,8 @@
       const items = data.inquiries || [];
 
       if (items.length === 0) {
+        state.selectedInquiryId = null;
+        document.getElementById("supportChatBox")?.setAttribute("hidden", "");
         listEl.innerHTML = `<div class="empty-state">표시할 문의가 없습니다.</div>`;
         return;
       }
@@ -1035,7 +1046,7 @@
                 ${archives
                   .map(
                     (a) => `
-                  <div style="padding:12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);">
+                  <div data-archive-id="${escapeHtml(a.id)}" style="padding:12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);cursor:pointer;">
                     <div style="font-weight:700;">[${escapeHtml(a.archiveNumber)}] ${escapeHtml(a.title)}</div>
                     <div style="font-size:0.78rem;opacity:0.75;margin-top:4px;">
                       작성자: ${escapeHtml(a.authorGamertag)} · 처리자: ${escapeHtml(a.handledByNames || a.completedByName)} · ${escapeHtml(formatDate(a.completedAt))}
@@ -1045,11 +1056,61 @@
                   )
                   .join("")}
               </div>
+              <div id="archiveDetailPanel" hidden style="margin-top:14px;padding:14px;border-radius:10px;border:1px solid var(--border);background:var(--bg);"></div>
             `
             }
           </section>
         </div>
       `;
+
+      content.querySelectorAll("[data-archive-id]").forEach((card) => {
+        card.addEventListener("click", async () => {
+          const aid = card.getAttribute("data-archive-id");
+          const panel = document.getElementById("archiveDetailPanel");
+          if (!panel || !aid) return;
+          try {
+            panel.hidden = false;
+            panel.innerHTML = `<div style="font-size:0.84rem;opacity:0.75;">기록지 상세를 불러오는 중...</div>`;
+            const res = await apiFetch(`/api/archives/${encodeURIComponent(aid)}`);
+            const arc = res.archive || {};
+            const msgs = Array.isArray(arc.messages) ? arc.messages : [];
+            panel.innerHTML = `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                <strong>[${escapeHtml(arc.archiveNumber)}] ${escapeHtml(arc.title)}</strong>
+                <button type="button" class="header-button" id="closeArchiveDetailBtn">닫기</button>
+              </div>
+              <div style="font-size:0.8rem;opacity:0.8;margin-bottom:10px;">
+                작성자: ${escapeHtml(arc.authorGamertag || "-")} · 유형: ${escapeHtml(arc.inquiryType || "-")} · 처리자: ${escapeHtml(arc.handledByNames || arc.completedByName || "-")}
+              </div>
+              <div style="white-space:pre-line;font-size:0.86rem;line-height:1.6;padding:10px;border-radius:8px;background:var(--surface);margin-bottom:10px;">${escapeHtml(arc.content || "")}</div>
+              <div style="font-size:0.82rem;font-weight:700;margin-bottom:6px;">대화 로그 (${msgs.length}건)</div>
+              <div style="max-height:200px;overflow-y:auto;display:grid;gap:6px;">
+                ${
+                  msgs.length === 0
+                    ? `<div style="font-size:0.8rem;opacity:0.65;">저장된 대화가 없습니다.</div>`
+                    : msgs
+                        .map(
+                          (m) => `
+                      <div style="font-size:0.82rem;padding:6px 8px;border-radius:6px;background:var(--surface);">
+                        <strong>${escapeHtml(m.senderNickname || m.sender_nickname || "")}</strong>
+                        <span style="font-size:0.72rem;opacity:0.65;">· ${escapeHtml(formatDate(m.createdAt || m.created_at))}</span>
+                        <div>${escapeHtml(m.message || "")}</div>
+                      </div>
+                    `
+                        )
+                        .join("")
+                }
+              </div>
+            `;
+            document.getElementById("closeArchiveDetailBtn")?.addEventListener("click", () => {
+              panel.hidden = true;
+              panel.innerHTML = "";
+            });
+          } catch (err) {
+            alert(err.message);
+          }
+        });
+      });
     } catch (err) {
       content.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
     }
@@ -1091,7 +1152,9 @@
 
     window.addEventListener("seleria:auth-changed", async () => {
       await refreshCurrentUser();
-      await renderInquiryDrawer();
+      await renderInquiryDrawer(
+        document.querySelector("#inquiryTypeTabs button.active")?.getAttribute("data-type") || "ALL"
+      );
     });
   }
 
