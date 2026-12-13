@@ -82,6 +82,21 @@
       justify-content: flex-end;
       flex-wrap: wrap;
     }
+
+    .auth-sub-actions {
+      margin-top: 10px;
+      display: flex;
+      justify-content: flex-end;
+    }
+
+    .auth-link-btn {
+      border: 0;
+      background: transparent;
+      color: var(--accent);
+      font-size: 0.82rem;
+      cursor: pointer;
+      text-decoration: underline;
+    }
   </style>
 </head>
 <body data-theme="dark">
@@ -386,7 +401,7 @@
     <button type="button" class="logout-button" id="logoutBtn">LOGOUT</button>
   </aside>
 
-  <!-- 06. LOGIN / REGISTER MODAL -->
+  <!-- 06. LOGIN / REGISTER / FORGOT PASSWORD MODAL -->
   <div class="modal-overlay" id="authModalOverlay">
     <div class="auth-modal">
       <button type="button" class="modal-close" id="closeAuthModalBtn" aria-label="닫기">×</button>
@@ -410,6 +425,36 @@
 
         <div class="form-message" id="loginMessage"></div>
         <button type="submit" class="submit-button" id="loginSubmitBtn">LOGIN</button>
+
+        <div class="auth-sub-actions">
+          <button type="button" class="auth-link-btn" id="openForgotPwBtn">비밀번호 찾기</button>
+        </div>
+      </form>
+
+      <form id="forgotPwForm" hidden>
+        <label for="resetEmail">가입한 이메일</label>
+        <div style="display:flex;gap:8px;">
+          <input type="email" id="resetEmail" required autocomplete="email" />
+          <button type="button" id="sendResetCodeBtn">인증받기</button>
+        </div>
+
+        <label for="resetCode">인증번호 6자리</label>
+        <input type="text" id="resetCode" maxlength="6" required placeholder="인증번호 6자리" />
+
+        <label for="resetNewPassword">새 비밀번호 (8자 이상)</label>
+        <input type="password" id="resetNewPassword" required autocomplete="new-password" />
+
+        <label for="resetNewPasswordConfirm">새 비밀번호 확인</label>
+        <input type="password" id="resetNewPasswordConfirm" required autocomplete="new-password" />
+
+        <div class="form-message" id="resetPwMessage"></div>
+        <button type="submit" class="submit-button" id="resetPwSubmitBtn">비밀번호 변경</button>
+
+        <div style="margin-top:10px;text-align:center;">
+          <button type="button" class="auth-link-btn" id="backToLoginBtn" style="text-decoration:none;">
+            ← 로그인으로 돌아가기
+          </button>
+        </div>
       </form>
 
       <form id="registerForm" hidden>
@@ -578,4 +623,3 @@
   </script>
 </body>
 </html>
-```[cite: 7]
