@@ -3643,9 +3643,10 @@ async function sendResetPasswordCode(request, env) {
 
     return json({ success: true, message: "비밀번호 재설정 인증번호가 발송되었습니다. (10분간 유효)" });
   } catch (error) {
-  console.error("인증번호 발송 오류:", error);
-  const detail = error && error.message ? ` (${error.message})` : "";
-  return errorResponse(`인증번호 발송 중 오류가 발생했습니다.${detail}`, 500);
+    console.error("인증번호 발송 오류:", error);
+    const detail = error && error.message ? ` (${error.message})` : "";
+    return errorResponse(`인증번호 발송 중 오류가 발생했습니다.${detail}`, 500);
+  }
 }
 
 async function confirmResetPassword(request, env) {
