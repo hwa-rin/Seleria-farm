@@ -3425,6 +3425,67 @@ async function getCurrentUser(request, env) {
   };
 }
 
+async function deliverVerificationEmail(env, { to, subject, html, code, purpose }) {
+  const mailUrl = String(env.MAIL_API_URL || "").trim();
+  const mailSecret = String(env.MAIL_API_SECRET || env.MAIL_TEST_TOKEN || "").trim();
+
+  if (mailUrl) {
+    const res = await fetch(mailUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        secret: mailSecret,
+        to,
+        email: to,
+        subject,
+        html,
+        code,
+        purpose
+      })
+    });
+
+    const rawText = await res.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+
+    if (!res.ok) {
+      throw new Error(`MAIL_API_URL HTTP ${res.status}: ${rawText.slice(0, 300)}`);
+    }
+    if (parsed && (parsed.ok === false || parsed.success === false)) {
+      throw new Error(`MAIL_API_URL 실패: ${parsed.error || parsed.message || rawText.slice(0, 300)}`);
+    }
+    if (!parsed && /error|fail|unauthorized|invalid/i.test(rawText)) {
+      throw new Error(`MAIL_API_URL 응답 오류: ${rawText.slice(0, 300)}`);
+    }
+    return;
+  }
+
+  if (env.RESEND_API_KEY) {
+    const resendRes = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: env.SENDER_EMAIL || "onboarding@resend.dev",
+        to: [to],
+        subject,
+        html
+      })
+    });
+
+    if (!resendRes.ok) {
+      const errText = await resendRes.text();
+      throw new Error(`Resend 실패: ${errText}`);
+    }
+    return;
+  }
+
+  throw new Error("이메일 발송 환경변수(MAIL_API_URL)가 설정되지 않았습니다.");
+}
+
 async function sendVerificationCode(request, env) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
@@ -3446,24 +3507,13 @@ async function sendVerificationCode(request, env) {
       ON CONFLICT(email) DO UPDATE SET code = excluded.code, verified = 0, expires_at = excluded.expires_at
     `).bind(email, code, expiresAt).run();
 
-    if (!env.RESEND_API_KEY) return errorResponse("이메일 발송 서비스(RESEND_API_KEY)가 설정되지 않았습니다.", 500);
-
-    const resendRes = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from: env.SENDER_EMAIL || "onboarding@resend.dev",
-        to: [email],
-        subject: "[SELERIA FARM] 회원가입 이메일 인증번호",
-        html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;"><h2 style="margin:0 0 12px;color:#111827;">SELERIA FARM 이메일 인증</h2><p style="margin:0 0 16px;color:#4b5563;">회원가입을 완료하려면 아래 인증번호 6자리를 입력해 주세요.</p><div style="font-size:28px;font-weight:700;letter-spacing:8px;padding:14px;text-align:center;background:#f3f4f6;border-radius:8px;color:#111827;">${code}</div><p style="margin:16px 0 0;font-size:12px;color:#6b7280;">인증번호는 10분간 유효합니다.</p></div>`
-      })
+    await deliverVerificationEmail(env, {
+      to: email,
+      subject: "[SELERIA FARM] 회원가입 이메일 인증번호",
+      html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;"><h2 style="margin:0 0 12px;color:#111827;">SELERIA FARM 이메일 인증</h2><p style="margin:0 0 16px;color:#4b5563;">회원가입을 완료하려면 아래 인증번호 6자리를 입력해 주세요.</p><div style="font-size:28px;font-weight:700;letter-spacing:8px;padding:14px;text-align:center;background:#f3f4f6;border-radius:8px;color:#111827;">${code}</div><p style="margin:16px 0 0;font-size:12px;color:#6b7280;">인증번호는 10분간 유효합니다.</p></div>`,
+      code,
+      purpose: "REGISTER"
     });
-
-    if (!resendRes.ok) {
-      const errText = await resendRes.text();
-      console.error("Resend 발송 실패:", errText);
-      return errorResponse("인증번호 이메일 발송에 실패했습니다.", 502);
-    }
 
     return json({ success: true, message: "인증번호가 이메일로 발송되었습니다. (10분간 유효)" });
   } catch (error) {
@@ -3522,26 +3572,13 @@ async function sendResetPasswordCode(request, env) {
       ON CONFLICT(email) DO UPDATE SET code = excluded.code, verified = 0, expires_at = excluded.expires_at
     `).bind(email, code, expiresAt).run();
 
-    if (!env.RESEND_API_KEY) {
-      return errorResponse("이메일 발송 서비스(RESEND_API_KEY)가 설정되지 않았습니다.", 500);
-    }
-
-    const resendRes = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from: env.SENDER_EMAIL || "onboarding@resend.dev",
-        to: [email],
-        subject: "[SELERIA FARM] 비밀번호 재설정 인증번호",
-        html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;"><h2 style="margin:0 0 12px;color:#111827;">SELERIA FARM 비밀번호 찾기</h2><p style="margin:0 0 16px;color:#4b5563;">비밀번호를 재설정하려면 아래 인증번호 6자리를 입력해 주세요.</p><div style="font-size:28px;font-weight:700;letter-spacing:8px;padding:14px;text-align:center;background:#f3f4f6;border-radius:8px;color:#111827;">${code}</div><p style="margin:16px 0 0;font-size:12px;color:#6b7280;">인증번호는 10분간 유효합니다.</p></div>`
-      })
+    await deliverVerificationEmail(env, {
+      to: email,
+      subject: "[SELERIA FARM] 비밀번호 재설정 인증번호",
+      html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;"><h2 style="margin:0 0 12px;color:#111827;">SELERIA FARM 비밀번호 찾기</h2><p style="margin:0 0 16px;color:#4b5563;">비밀번호를 재설정하려면 아래 인증번호 6자리를 입력해 주세요.</p><div style="font-size:28px;font-weight:700;letter-spacing:8px;padding:14px;text-align:center;background:#f3f4f6;border-radius:8px;color:#111827;">${code}</div><p style="margin:16px 0 0;font-size:12px;color:#6b7280;">인증번호는 10분간 유효합니다.</p></div>`,
+      code,
+      purpose: "RESET_PASSWORD"
     });
-
-    if (!resendRes.ok) {
-      const errText = await resendRes.text();
-      console.error("비밀번호 재설정 메일 발송 실패:", errText);
-      return errorResponse("인증번호 이메일 발송에 실패했습니다.", 502);
-    }
 
     return json({ success: true, message: "비밀번호 재설정 인증번호가 발송되었습니다. (10분간 유효)" });
   } catch (error) {
