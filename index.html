@@ -5,6 +5,84 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>SELERIA FARM | 셀레리아팜 공식 홈페이지</title>
   <link rel="stylesheet" href="/css/style.css" />
+  <style>
+    .server-connect-card {
+      margin-top: 16px;
+      padding: 16px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    body[data-theme="light"] .server-connect-card {
+      background: rgba(0, 0, 0, 0.03);
+      border-color: rgba(0, 0, 0, 0.12);
+    }
+
+    .server-connect-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .server-connect-label {
+      font-size: 0.85rem;
+      opacity: 0.8;
+    }
+
+    .server-connect-value-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .server-connect-code {
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.92rem;
+      font-weight: 700;
+      user-select: all;
+    }
+
+    body[data-theme="light"] .server-connect-code {
+      background: #ffffff;
+      color: #111827;
+      border-color: rgba(0, 0, 0, 0.16);
+    }
+
+    .server-copy-btn {
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.08);
+      color: inherit;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    body[data-theme="light"] .server-copy-btn {
+      border-color: rgba(0, 0, 0, 0.18);
+      background: #ffffff;
+      color: #111827;
+    }
+
+    .server-modal-actions {
+      margin-top: 18px;
+      display: flex;
+      gap: 10px;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
+  </style>
 </head>
 <body data-theme="dark">
 
@@ -64,7 +142,7 @@
               나만의 이야기와 모험을 시작하세요.
             </p>
           </div>
-          <a href="#guide" data-spa-view="guide" class="hero-button">EXPLORE GUIDE</a>
+          <button type="button" id="openServerStartBtn" class="hero-button">시작하기</button>
         </div>
       </section>
 
@@ -299,7 +377,6 @@
       <a href="#admin" data-spa-view="admin" onclick="closeProfileSidebar()" class="sidebar-link-btn">서버운영진 관리실</a>
       <a href="#admin" data-spa-view="admin" onclick="closeProfileSidebar()" class="sidebar-link-btn" id="openArchiveLinkBtn" hidden>비공개 기록지 열람</a>
       <a href="#admin" data-spa-view="admin" onclick="closeProfileSidebar()" class="sidebar-link-btn" id="openStatsLinkBtn" hidden>월별 응대 실적</a>
-      <button type="button" id="masterGmCacheClearBtn" hidden>캐시 선택 삭제 (최초관리자)</button>
     </div>
 
     <div class="profile-management" id="adminMenuSection" hidden>
@@ -394,8 +471,111 @@
     </div>
   </div>
 
-  <!-- 09. SCRIPTS -->
+  <!-- 09. SERVER START DETAIL MODAL -->
+  <div class="modal-overlay" id="serverStartModalOverlay">
+    <div class="auth-modal">
+      <button type="button" class="modal-close" id="closeServerStartModalBtn" aria-label="닫기">×</button>
+      <div class="auth-heading">
+        <span>SERVER CONNECTION</span>
+        <h2>서버 접속 정보</h2>
+        <p>마인크래프트 베드락 서버 추가에서 아래 주소를 입력해 주세요.</p>
+      </div>
+
+      <div class="server-connect-card">
+        <div class="server-connect-row">
+          <span class="server-connect-label">서버 주소</span>
+          <div class="server-connect-value-wrap">
+            <code class="server-connect-code" id="serverHostText">be.seleria.com</code>
+            <button type="button" class="server-copy-btn" data-copy-target="serverHostText">복사</button>
+          </div>
+        </div>
+        <div class="server-connect-row">
+          <span class="server-connect-label">포트</span>
+          <div class="server-connect-value-wrap">
+            <code class="server-connect-code" id="serverPortText">19132</code>
+            <button type="button" class="server-copy-btn" data-copy-target="serverPortText">복사</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-message" id="serverCopyMessage"></div>
+
+      <div class="server-modal-actions">
+        <button type="button" class="server-copy-btn" id="copyServerAllBtn">주소 + 포트 복사</button>
+        <button type="button" class="submit-button" id="confirmServerStartBtn" style="margin-top:0;width:auto;padding:10px 20px;">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 10. SCRIPTS -->
   <script src="/js/main.js"></script>
   <script src="/js/spa-router.js"></script>
+  <script>
+    (function () {
+      const openBtn = document.getElementById("openServerStartBtn");
+      const modal = document.getElementById("serverStartModalOverlay");
+      const closeBtn = document.getElementById("closeServerStartModalBtn");
+      const confirmBtn = document.getElementById("confirmServerStartBtn");
+      const copyAllBtn = document.getElementById("copyServerAllBtn");
+      const msgEl = document.getElementById("serverCopyMessage");
+
+      if (!openBtn || !modal) return;
+
+      function setMsg(text) {
+        if (!msgEl) return;
+        msgEl.textContent = text || "";
+      }
+
+      function openModal() {
+        setMsg("");
+        modal.classList.add("is-open", "active");
+        modal.style.display = "flex";
+      }
+
+      function closeModal() {
+        modal.classList.remove("is-open", "active");
+        modal.style.display = "none";
+      }
+
+      async function copyText(text, label) {
+        try {
+          await navigator.clipboard.writeText(text);
+          setMsg(`${label} 복사 완료 (${text})`);
+        } catch {
+          setMsg(`직접 복사해 주세요: ${text}`);
+        }
+      }
+
+      openBtn.addEventListener("click", openModal);
+      closeBtn?.addEventListener("click", closeModal);
+      confirmBtn?.addEventListener("click", closeModal);
+
+      modal.addEventListener("click", (e) => {
+        if (e.target === modal) closeModal();
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeModal();
+      });
+
+      modal.querySelectorAll("[data-copy-target]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.getAttribute("data-copy-target");
+          const target = id ? document.getElementById(id) : null;
+          if (!target) return;
+          const val = target.textContent.trim();
+          const label = id === "serverPortText" ? "포트" : "서버 주소";
+          copyText(val, label);
+        });
+      });
+
+      copyAllBtn?.addEventListener("click", () => {
+        const host = document.getElementById("serverHostText")?.textContent.trim() || "be.seleria.com";
+        const port = document.getElementById("serverPortText")?.textContent.trim() || "19132";
+        copyText(`${host}:${port}`, "서버 주소 및 포트");
+      });
+    })();
+  </script>
 </body>
 </html>
+```[cite: 7]
