@@ -587,6 +587,13 @@ body[data-theme="light"] .seleria-alert-btn.primary {
 .notification-dropdown-header { padding: 10px 14px; border-bottom: 1px solid var(--card-border); display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--accent); }
 .notification-item { padding: 10px 14px; border-bottom: 1px solid var(--card-border); cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
 .notification-item.is-unread, .notification-item.unread { border-left: 3px solid var(--accent); }
+.notification-item { flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.notification-item-content { min-width: 0; flex: 1; }
+.notification-item-content p { margin: 3px 0; white-space: pre-line; }
+.notification-delete-btn { flex: 0 0 auto; border: 1px solid var(--card-border); border-radius: 6px; padding: 4px 7px; background: transparent; color: var(--text-muted); font-size: 0.68rem; cursor: pointer; }
+.notification-delete-btn:hover { border-color: var(--danger); color: var(--danger); }
+.notification-dropdown-header button { cursor: pointer; white-space: nowrap; }
+
 .notification-empty { padding: 20px 14px; text-align: center; font-size: 0.8rem; color: var(--text-muted); }
 
 .notice-board-shell { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.25rem; }
@@ -700,3 +707,15 @@ body[data-theme="light"] .chat-popup-send-btn { background: #C8602E; }
     padding: 1.4rem 1.05rem;
   }
 }
+
+
+.member-gamertag-area { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; margin-top: 10px; }
+.member-gamertag-area label { color: var(--text-muted); font-size: 0.75rem; }
+.member-gamertag-area input { min-width: 150px; flex: 1; padding: 0.48rem 0.65rem; border: 1px solid var(--card-border); border-radius: 6px; background: var(--input-bg); color: var(--text-main); }
+.member-gamertag-area button { padding: 0.48rem 0.8rem; border: 1px solid var(--accent); border-radius: 6px; background: transparent; color: var(--accent); font-size: 0.75rem; cursor: pointer; }
+.member-gamertag-area button:disabled { opacity: 0.5; cursor: not-allowed; }
+.notification-item-content { min-width: 0; flex: 1; }
+.notification-item-content p { margin: 3px 0; white-space: pre-line; }
+.notification-delete-btn { flex: 0 0 auto; border: 1px solid var(--card-border); border-radius: 6px; padding: 4px 7px; background: transparent; color: var(--text-muted); font-size: 0.68rem; cursor: pointer; }
+.notification-delete-btn:hover { border-color: var(--danger); color: var(--danger); }
+.notification-dropdown-header button { cursor: pointer; white-space: nowrap; }
