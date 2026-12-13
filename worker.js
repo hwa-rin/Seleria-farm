@@ -3345,6 +3345,14 @@ async function deleteMemberByMasterGM(request, env, targetUserId) {
    AUTH & USER HELPERS
 ========================= */
 
+function toBase64(bytes) {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function fromBase64(value) {
+  return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+}
+
 function parseCookies(request) {
   const cookieHeader = request.headers.get("Cookie") || "";
   const cookies = {};
@@ -3367,30 +3375,46 @@ function clearSessionCookie() {
 }
 
 function generateSessionToken() {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return toBase64(crypto.getRandomValues(new Uint8Array(32)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=/g, "");
 }
 
-async function hashPassword(password, salt = null) {
-  const enc = new TextEncoder();
-  const usedSalt =
-    salt ||
-    Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-  const keyMaterial = await crypto.subtle.importKey(
+async function hashToken(token) {
+  const result = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(token)
+  );
+  return toBase64(new Uint8Array(result));
+}
+
+async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey(
     "raw",
-    enc.encode(password),
-    { name: "PBKDF2" },
+    new TextEncoder().encode(password),
+    "PBKDF2",
     false,
     ["deriveBits"]
   );
-  const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", salt: enc.encode(usedSalt), iterations: 100000, hash: "SHA-256" },
-    keyMaterial,
+  const hash = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt,
+      iterations: 100000,
+      hash: "SHA-256"
+    },
+    key,
     256
   );
-  const hashHex = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, "0")).join("");
-  return `${usedSalt}:${hashHex}`;
+
+  return [
+    "pbkdf2_sha256",
+    "100000",
+    toBase64(salt),
+    toBase64(new Uint8Array(hash))
+  ].join("$");
 }
 
 function timingSafeEqualStr(a, b) {
@@ -3404,19 +3428,53 @@ function timingSafeEqualStr(a, b) {
 
 async function verifyPassword(password, storedHash) {
   if (!password || !storedHash || typeof storedHash !== "string") return false;
-  const enc = new TextEncoder();
 
   try {
-    // 기존 형식 지원: pbkdf2_sha256$<iterations>$<salt>$<hash>
+    // 기존 DB 형식: pbkdf2_sha256$100000$<base64_salt>$<base64_hash>
     if (storedHash.startsWith("pbkdf2_")) {
       const parts = storedHash.split("$");
       if (parts.length !== 4) return false;
-      const [, iterStr, salt, expectedHash] = parts;
+      const [, iterStr, saltB64, expectedHashB64] = parts;
       const iterations = Number(iterStr);
-      if (!salt || !expectedHash || !Number.isFinite(iterations) || iterations <= 0 || iterations > 1000000) {
+      if (!saltB64 || !expectedHashB64 || !Number.isFinite(iterations) || iterations <= 0 || iterations > 1000000) {
         return false;
       }
 
+      const salt = fromBase64(saltB64);
+      const expectedBytes = fromBase64(expectedHashB64);
+
+      const key = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(password),
+        "PBKDF2",
+        false,
+        ["deriveBits"]
+      );
+      const bits = await crypto.subtle.deriveBits(
+        {
+          name: "PBKDF2",
+          salt,
+          iterations,
+          hash: "SHA-256"
+        },
+        key,
+        256
+      );
+      const actualBytes = new Uint8Array(bits);
+
+      if (expectedBytes.length !== actualBytes.length) return false;
+      let diff = 0;
+      for (let i = 0; i < expectedBytes.length; i++) {
+        diff |= expectedBytes[i] ^ actualBytes[i];
+      }
+      return diff === 0;
+    }
+
+    // 콜론 형식 호환: <salt>:<hex_hash>
+    if (storedHash.includes(":")) {
+      const [salt, originalHex] = storedHash.split(":");
+      if (!salt || !originalHex) return false;
+      const enc = new TextEncoder();
       const keyMaterial = await crypto.subtle.importKey(
         "raw",
         enc.encode(password),
@@ -3425,23 +3483,12 @@ async function verifyPassword(password, storedHash) {
         ["deriveBits"]
       );
       const bits = await crypto.subtle.deriveBits(
-        { name: "PBKDF2", salt: enc.encode(salt), iterations, hash: "SHA-256" },
+        { name: "PBKDF2", salt: enc.encode(salt), iterations: 100000, hash: "SHA-256" },
         keyMaterial,
         256
       );
-      const bytes = new Uint8Array(bits);
-      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-      const b64 = btoa(String.fromCharCode(...bytes));
-      return timingSafeEqualStr(hex, expectedHash) || timingSafeEqualStr(b64, expectedHash);
-    }
-
-    // 콜론 형식 지원: <salt>:<hash>
-    if (storedHash.includes(":")) {
-      const [salt, originalHash] = storedHash.split(":");
-      if (!salt || !originalHash) return false;
-      const computed = await hashPassword(password, salt);
-      const [, computedHash] = computed.split(":");
-      return timingSafeEqualStr(computedHash, originalHash);
+      const computedHex = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, "0")).join("");
+      return timingSafeEqualStr(computedHex, originalHex);
     }
   } catch {
     return false;
@@ -3456,24 +3503,43 @@ async function getCurrentUser(request, env) {
     const token = cookies[SESSION_COOKIE];
     if (!token) return null;
 
-    const session = await env.DB
-      .prepare(`SELECT user_id, expires_at FROM sessions WHERE token = ? LIMIT 1`)
-      .bind(token)
-      .first();
+    const tokenHash = await hashToken(token);
+    const now = new Date().toISOString();
+
+    const session = await env.DB.prepare(`
+      SELECT
+        sessions.id AS session_id,
+        users.id AS user_id,
+        users.username AS username,
+        users.nickname AS nickname,
+        users.email AS email,
+        users.role AS role,
+        users.created_at AS created_at
+      FROM sessions
+      INNER JOIN users
+        ON users.id = sessions.user_id
+      WHERE sessions.token_hash = ?
+        AND sessions.revoked_at IS NULL
+        AND sessions.expires_at > ?
+      LIMIT 1
+    `).bind(tokenHash, now).first();
+
     if (!session) return null;
-    if (new Date(session.expires_at) <= new Date()) {
-      await env.DB.prepare(`DELETE FROM sessions WHERE token = ?`).bind(token).run();
-      return null;
-    }
 
-    const user = await env.DB
-      .prepare(`SELECT id, email, username, nickname, role, created_at FROM users WHERE id = ? LIMIT 1`)
-      .bind(session.user_id)
-      .first();
-    if (!user) return null;
+    try {
+      await env.DB.prepare(`
+        UPDATE sessions
+        SET last_seen_at = ?
+        WHERE id = ?
+      `).bind(now, session.session_id).run();
+    } catch {}
 
-    const master = isMasterGM(user);
-    const role = master ? "GM" : normalizeRole(user.role);
+    const tempUser = {
+      id: session.user_id,
+      username: session.username,
+      role: normalizeRole(session.role)
+    };
+    const role = isMasterGM(tempUser) ? "GM" : tempUser.role;
 
     let hasStatsPerm = false;
     try {
@@ -3482,25 +3548,26 @@ async function getCurrentUser(request, env) {
       }
       const permRow = await env.DB
         .prepare(`SELECT user_id FROM stats_view_permissions WHERE user_id = ? LIMIT 1`)
-        .bind(user.id)
+        .bind(session.user_id)
         .first();
       hasStatsPerm = Boolean(permRow);
     } catch (permErr) {
       console.error("stats_view_permissions 조회 경고:", permErr);
     }
 
+    const master = isMasterGM(tempUser);
     return {
-      id: user.id,
-      email: user.email,
-      username: user.username,
-      nickname: user.nickname,
+      id: session.user_id,
+      email: session.email,
+      username: session.username,
+      nickname: session.nickname || session.username,
       role,
       roleName: master ? "GM (최초관리자)" : (ROLE_NAMES[role] || role),
       isMasterGM: master,
-      canManageRoles: isGM({ ...user, role }),
-      canViewArchive: isGM({ ...user, role }),
-      canViewStats: isGM({ ...user, role }) || hasStatsPerm,
-      createdAt: user.created_at
+      canManageRoles: isGM({ ...tempUser, role }),
+      canViewArchive: isGM({ ...tempUser, role }),
+      canViewStats: isGM({ ...tempUser, role }) || hasStatsPerm,
+      createdAt: session.created_at
     };
   } catch (error) {
     console.error("getCurrentUser 오류:", error);
@@ -3508,23 +3575,27 @@ async function getCurrentUser(request, env) {
   }
 }
 
-async function deliverVerificationEmail(env, { to, subject, html, code, purpose }) {
+async function deliverVerificationEmail(env, { to, subject, html, body, code, purpose }) {
   const mailUrl = String(env.MAIL_API_URL || "").trim();
   const mailSecret = String(env.MAIL_API_SECRET || env.MAIL_TEST_TOKEN || "").trim();
 
   if (mailUrl) {
+    const plainBody = body || `인증번호: [${code}]`;
     const res = await fetch(mailUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        key: mailSecret,
         secret: mailSecret,
         to,
         email: to,
         subject,
+        body: plainBody,
         html,
         code,
         purpose
-      })
+      }),
+      redirect: "follow"
     });
 
     const rawText = await res.text();
@@ -3576,10 +3647,10 @@ async function sendVerificationCode(request, env) {
 
     const data = await request.json();
     const email = String(data.email || "").trim().toLowerCase();
-    if (!email || !email.includes("@") || email.length > 120) return errorResponse("올바른 이메일 주소를 입력해 주세요.");
+    if (!email || !email.includes("@") || email.length > 254) return errorResponse("올바른 이메일 주소를 입력해 주세요.");
 
     const existing = await env.DB.prepare(`SELECT id FROM users WHERE lower(email) = ? LIMIT 1`).bind(email).first();
-    if (existing) return errorResponse("이미 가입된 이메일 주소입니다.");
+    if (existing) return errorResponse("이미 가입된 이메일 주소입니다.", 409);
 
     const code = String(Math.floor(100000 + Math.random() * 900000));
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
@@ -3593,6 +3664,7 @@ async function sendVerificationCode(request, env) {
     await deliverVerificationEmail(env, {
       to: email,
       subject: "[SELERIA FARM] 회원가입 이메일 인증번호",
+      body: `안녕하세요. 셀레리아입니다.\n\n회원가입 인증번호는 [${code}] 입니다.\n10분 이내에 회원가입 창에 입력해 주세요.`,
       html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;"><h2 style="margin:0 0 12px;color:#111827;">SELERIA FARM 이메일 인증</h2><p style="margin:0 0 16px;color:#4b5563;">회원가입을 완료하려면 아래 인증번호 6자리를 입력해 주세요.</p><div style="font-size:28px;font-weight:700;letter-spacing:8px;padding:14px;text-align:center;background:#f3f4f6;border-radius:8px;color:#111827;">${code}</div><p style="margin:16px 0 0;font-size:12px;color:#6b7280;">인증번호는 10분간 유효합니다.</p></div>`,
       code,
       purpose: "REGISTER"
@@ -3635,7 +3707,7 @@ async function sendResetPasswordCode(request, env) {
 
     const data = await request.json();
     const email = String(data.email || "").trim().toLowerCase();
-    if (!email || !email.includes("@") || email.length > 120) {
+    if (!email || !email.includes("@") || email.length > 254) {
       return errorResponse("올바른 이메일 주소를 입력해 주세요.");
     }
 
@@ -3658,6 +3730,7 @@ async function sendResetPasswordCode(request, env) {
     await deliverVerificationEmail(env, {
       to: email,
       subject: "[SELERIA FARM] 비밀번호 재설정 인증번호",
+      body: `안녕하세요. 셀레리아입니다.\n\n비밀번호 재설정 인증번호는 [${code}] 입니다.\n10분 이내에 입력해 주세요.`,
       html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;"><h2 style="margin:0 0 12px;color:#111827;">SELERIA FARM 비밀번호 찾기</h2><p style="margin:0 0 16px;color:#4b5563;">비밀번호를 재설정하려면 아래 인증번호 6자리를 입력해 주세요.</p><div style="font-size:28px;font-weight:700;letter-spacing:8px;padding:14px;text-align:center;background:#f3f4f6;border-radius:8px;color:#111827;">${code}</div><p style="margin:16px 0 0;font-size:12px;color:#6b7280;">인증번호는 10분간 유효합니다.</p></div>`,
       code,
       purpose: "RESET_PASSWORD"
@@ -3706,10 +3779,11 @@ async function confirmResetPassword(request, env) {
     if (!user) return errorResponse("해당 이메일로 가입된 계정을 찾을 수 없습니다.", 404);
 
     const passwordHash = await hashPassword(newPassword);
+    const now = new Date().toISOString();
 
     await env.DB.batch([
-      env.DB.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).bind(passwordHash, user.id),
-      env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(user.id),
+      env.DB.prepare(`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`).bind(passwordHash, now, user.id),
+      env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`).bind(now, user.id),
       env.DB.prepare(`DELETE FROM email_verifications WHERE email = ?`).bind(email)
     ]);
 
@@ -3777,7 +3851,13 @@ async function login(request, env) {
     const password = String(data.password || "");
     if (!username || !password) return errorResponse("게이머태그(아이디)와 비밀번호를 모두 입력해 주세요.");
 
-    const user = await env.DB.prepare(`SELECT id, email, username, nickname, password_hash, role, created_at FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?) LIMIT 1`).bind(username, username).first();
+    const user = await env.DB.prepare(`
+      SELECT id, email, username, nickname, password_hash, role, created_at
+      FROM users
+      WHERE lower(username) = lower(?) OR lower(email) = lower(?)
+      LIMIT 1
+    `).bind(username, username).first();
+
     if (!user) return errorResponse("존재하지 않는 계정입니다.", 401);
 
     const valid = await verifyPassword(password, user.password_hash);
@@ -3790,8 +3870,14 @@ async function login(request, env) {
     }
 
     const token = generateSessionToken();
-    const expiresAt = new Date(Date.now() + SESSION_DURATION * 1000).toISOString();
-    await env.DB.prepare(`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)`).bind(token, user.id, expiresAt).run();
+    const tokenHash = await hashToken(token);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + SESSION_DURATION * 1000).toISOString();
+
+    await env.DB.prepare(`
+      INSERT INTO sessions (id, user_id, token_hash, expires_at, last_seen_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).bind(crypto.randomUUID(), user.id, tokenHash, expiresAt, now.toISOString()).run();
 
     const master = isMasterGM(user);
     return json({
@@ -3801,7 +3887,7 @@ async function login(request, env) {
         id: user.id,
         email: user.email,
         username: user.username,
-        nickname: user.nickname,
+        nickname: user.nickname || user.username,
         role: effectiveRole,
         roleName: master ? "GM (최초관리자)" : (ROLE_NAMES[effectiveRole] || effectiveRole),
         isMasterGM: master,
@@ -3830,7 +3916,14 @@ async function logout(request, env) {
   try {
     const cookies = parseCookies(request);
     const token = cookies[SESSION_COOKIE];
-    if (token) await env.DB.prepare(`DELETE FROM sessions WHERE token = ?`).bind(token).run();
+    if (token) {
+      const tokenHash = await hashToken(token);
+      await env.DB.prepare(`
+        UPDATE sessions
+        SET revoked_at = ?
+        WHERE token_hash = ? AND revoked_at IS NULL
+      `).bind(new Date().toISOString(), tokenHash).run();
+    }
     return json({ success: true, message: "로그아웃되었습니다." }, 200, { "Set-Cookie": clearSessionCookie() });
   } catch (error) {
     console.error("로그아웃 오류:", error);
@@ -3848,7 +3941,7 @@ async function updateNickname(request, env) {
     const nickname = String(data.nickname || "").trim();
     if (nickname.length < 2 || nickname.length > 20) return errorResponse("닉네임은 2~20자 이내로 입력해 주세요.");
 
-    await env.DB.prepare(`UPDATE users SET nickname = ? WHERE id = ?`).bind(nickname, currentUser.id).run();
+    await env.DB.prepare(`UPDATE users SET nickname = ?, updated_at = ? WHERE id = ?`).bind(nickname, new Date().toISOString(), currentUser.id).run();
     return json({ success: true, message: "닉네임이 변경되었습니다.", user: { ...currentUser, nickname } });
   } catch (error) {
     console.error("닉네임 변경 오류:", error);
@@ -3869,7 +3962,7 @@ async function listMembers(request, env) {
         id: u.id,
         email: u.email,
         username: u.username,
-        nickname: u.nickname,
+        nickname: u.nickname || u.username,
         role: isMasterGM(u) ? "GM" : normalizeRole(u.role),
         isMasterGM: isMasterGM(u),
         createdAt: u.created_at
@@ -3915,7 +4008,7 @@ async function updateMemberRole(request, env) {
   }
 }
 
-   /* =========================
+/* =========================
    API ROUTER & ENTRYPOINT
 ========================= */
 
