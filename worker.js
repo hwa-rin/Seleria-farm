@@ -3416,7 +3416,7 @@ async function getCurrentUser(request, env) {
     username: user.username,
     nickname: user.nickname,
     role,
-    roleName: master ? "GM (최초관리자)" : (ROLE_NAMES[effectiveRole] || role),
+    roleName: master ? "GM (최초관리자)" : (ROLE_NAMES[role] || role),
     isMasterGM: master,
     canManageRoles: isGM({ ...user, role }),
     canViewArchive: isGM({ ...user, role }),
@@ -3492,6 +3492,117 @@ async function verifyEmailCode(request, env) {
   } catch (error) {
     console.error("인증번호 확인 오류:", error);
     return errorResponse("인증번호 확인 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function sendResetPasswordCode(request, env) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    await ensureVerificationTable(env);
+
+    const data = await request.json();
+    const email = String(data.email || "").trim().toLowerCase();
+    if (!email || !email.includes("@") || email.length > 120) {
+      return errorResponse("올바른 이메일 주소를 입력해 주세요.");
+    }
+
+    const user = await env.DB.prepare(
+      `SELECT id, username, nickname FROM users WHERE lower(email) = ? LIMIT 1`
+    ).bind(email).first();
+    if (!user) {
+      return errorResponse("해당 이메일로 가입된 계정을 찾을 수 없습니다.", 404);
+    }
+
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+    await env.DB.prepare(`
+      INSERT INTO email_verifications (email, code, verified, expires_at)
+      VALUES (?, ?, 0, ?)
+      ON CONFLICT(email) DO UPDATE SET code = excluded.code, verified = 0, expires_at = excluded.expires_at
+    `).bind(email, code, expiresAt).run();
+
+    if (!env.RESEND_API_KEY) {
+      return errorResponse("이메일 발송 서비스(RESEND_API_KEY)가 설정되지 않았습니다.", 500);
+    }
+
+    const resendRes = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: env.SENDER_EMAIL || "onboarding@resend.dev",
+        to: [email],
+        subject: "[SELERIA FARM] 비밀번호 재설정 인증번호",
+        html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;"><h2 style="margin:0 0 12px;color:#111827;">SELERIA FARM 비밀번호 찾기</h2><p style="margin:0 0 16px;color:#4b5563;">비밀번호를 재설정하려면 아래 인증번호 6자리를 입력해 주세요.</p><div style="font-size:28px;font-weight:700;letter-spacing:8px;padding:14px;text-align:center;background:#f3f4f6;border-radius:8px;color:#111827;">${code}</div><p style="margin:16px 0 0;font-size:12px;color:#6b7280;">인증번호는 10분간 유효합니다.</p></div>`
+      })
+    });
+
+    if (!resendRes.ok) {
+      const errText = await resendRes.text();
+      console.error("비밀번호 재설정 메일 발송 실패:", errText);
+      return errorResponse("인증번호 이메일 발송에 실패했습니다.", 502);
+    }
+
+    return json({ success: true, message: "비밀번호 재설정 인증번호가 발송되었습니다. (10분간 유효)" });
+  } catch (error) {
+    console.error("비밀번호 재설정 인증번호 오류:", error);
+    return errorResponse("인증번호 발송 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function confirmResetPassword(request, env) {
+  try {
+    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
+    await ensureVerificationTable(env);
+
+    const data = await request.json();
+    const email = String(data.email || "").trim().toLowerCase();
+    const code = String(data.code || "").trim();
+    const newPassword = String(data.newPassword || "");
+    const newPasswordConfirm = String(data.newPasswordConfirm ?? newPassword);
+
+    if (!email || !code || !newPassword) {
+      return errorResponse("이메일, 인증번호, 새 비밀번호를 모두 입력해 주세요.");
+    }
+    if (newPassword.length < 8) {
+      return errorResponse("새 비밀번호는 8자 이상이어야 합니다.");
+    }
+    if (newPassword !== newPasswordConfirm) {
+      return errorResponse("새 비밀번호 확인이 일치하지 않습니다.");
+    }
+
+    const record = await env.DB.prepare(
+      `SELECT email, code, expires_at FROM email_verifications WHERE email = ? LIMIT 1`
+    ).bind(email).first();
+
+    if (!record) return errorResponse("먼저 인증번호를 요청해 주세요.");
+    if (new Date(record.expires_at) <= new Date()) return errorResponse("인증번호가 만료되었습니다. 다시 요청해 주세요.");
+    if (record.code !== code) return errorResponse("인증번호가 일치하지 않습니다.");
+
+    const user = await env.DB.prepare(
+      `SELECT id, username, nickname, role FROM users WHERE lower(email) = ? LIMIT 1`
+    ).bind(email).first();
+    if (!user) return errorResponse("해당 이메일로 가입된 계정을 찾을 수 없습니다.", 404);
+
+    const passwordHash = await hashPassword(newPassword);
+
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).bind(passwordHash, user.id),
+      env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(user.id),
+      env.DB.prepare(`DELETE FROM email_verifications WHERE email = ?`).bind(email)
+    ]);
+
+    await writeAuditLog(env, request, user, {
+      action: "USER_PASSWORD_RESET",
+      targetType: "USER",
+      targetId: user.id,
+      detail: { email, username: user.username }
+    });
+
+    return json({ success: true, message: "비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요." });
+  } catch (error) {
+    console.error("비밀번호 변경 오류:", error);
+    return errorResponse("비밀번호 변경 중 오류가 발생했습니다.", 500);
   }
 }
 
@@ -3716,6 +3827,8 @@ async function handleApi(request, env, pathname) {
 
   if (pathname === "/api/send-code" && method === "POST") return sendVerificationCode(request, env);
   if (pathname === "/api/verify-code" && method === "POST") return verifyEmailCode(request, env);
+  if (pathname === "/api/reset-password/send-code" && method === "POST") return sendResetPasswordCode(request, env);
+  if (pathname === "/api/reset-password/confirm" && method === "POST") return confirmResetPassword(request, env);
   if (pathname === "/api/register" && method === "POST") return register(request, env);
   if (pathname === "/api/login" && method === "POST") return login(request, env);
   if (pathname === "/api/me" && method === "GET") return me(request, env);
