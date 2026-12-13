@@ -1011,6 +1011,7 @@
 
       const archives = archivesRes.archives || [];
       const statsItems = statsRes.items || [];
+      const archiveMap = new Map(archives.map((a) => [a.archiveNumber, a]));
 
       content.innerHTML = `
         <div style="display:grid;gap:20px;">
@@ -1046,7 +1047,7 @@
                 ${archives
                   .map(
                     (a) => `
-                  <div data-archive-id="${escapeHtml(a.id)}" style="padding:12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);cursor:pointer;">
+                  <div data-archive-number="${escapeHtml(a.archiveNumber)}" style="padding:12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);cursor:pointer;">
                     <div style="font-weight:700;">[${escapeHtml(a.archiveNumber)}] ${escapeHtml(a.title)}</div>
                     <div style="font-size:0.78rem;opacity:0.75;margin-top:4px;">
                       작성자: ${escapeHtml(a.authorGamertag)} · 처리자: ${escapeHtml(a.handledByNames || a.completedByName)} · ${escapeHtml(formatDate(a.completedAt))}
@@ -1063,52 +1064,47 @@
         </div>
       `;
 
-      content.querySelectorAll("[data-archive-id]").forEach((card) => {
-        card.addEventListener("click", async () => {
-          const aid = card.getAttribute("data-archive-id");
+      content.querySelectorAll("[data-archive-number]").forEach((card) => {
+        card.addEventListener("click", () => {
+          const arcNum = card.getAttribute("data-archive-number");
           const panel = document.getElementById("archiveDetailPanel");
-          if (!panel || !aid) return;
-          try {
-            panel.hidden = false;
-            panel.innerHTML = `<div style="font-size:0.84rem;opacity:0.75;">기록지 상세를 불러오는 중...</div>`;
-            const res = await apiFetch(`/api/archives/${encodeURIComponent(aid)}`);
-            const arc = res.archive || {};
-            const msgs = Array.isArray(arc.messages) ? arc.messages : [];
-            panel.innerHTML = `
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-                <strong>[${escapeHtml(arc.archiveNumber)}] ${escapeHtml(arc.title)}</strong>
-                <button type="button" class="header-button" id="closeArchiveDetailBtn">닫기</button>
-              </div>
-              <div style="font-size:0.8rem;opacity:0.8;margin-bottom:10px;">
-                작성자: ${escapeHtml(arc.authorGamertag || "-")} · 유형: ${escapeHtml(arc.inquiryType || "-")} · 처리자: ${escapeHtml(arc.handledByNames || arc.completedByName || "-")}
-              </div>
-              <div style="white-space:pre-line;font-size:0.86rem;line-height:1.6;padding:10px;border-radius:8px;background:var(--surface);margin-bottom:10px;">${escapeHtml(arc.content || "")}</div>
-              <div style="font-size:0.82rem;font-weight:700;margin-bottom:6px;">대화 로그 (${msgs.length}건)</div>
-              <div style="max-height:200px;overflow-y:auto;display:grid;gap:6px;">
-                ${
-                  msgs.length === 0
-                    ? `<div style="font-size:0.8rem;opacity:0.65;">저장된 대화가 없습니다.</div>`
-                    : msgs
-                        .map(
-                          (m) => `
-                      <div style="font-size:0.82rem;padding:6px 8px;border-radius:6px;background:var(--surface);">
-                        <strong>${escapeHtml(m.senderNickname || m.sender_nickname || "")}</strong>
-                        <span style="font-size:0.72rem;opacity:0.65;">· ${escapeHtml(formatDate(m.createdAt || m.created_at))}</span>
-                        <div>${escapeHtml(m.message || "")}</div>
-                      </div>
-                    `
-                        )
-                        .join("")
-                }
-              </div>
-            `;
-            document.getElementById("closeArchiveDetailBtn")?.addEventListener("click", () => {
-              panel.hidden = true;
-              panel.innerHTML = "";
-            });
-          } catch (err) {
-            alert(err.message);
-          }
+          const arc = arcNum ? archiveMap.get(arcNum) : null;
+          if (!panel || !arc) return;
+
+          const msgs = Array.isArray(arc.messages) ? arc.messages : [];
+          panel.hidden = false;
+          panel.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+              <strong>[${escapeHtml(arc.archiveNumber)}] ${escapeHtml(arc.title)}</strong>
+              <button type="button" class="header-button" id="closeArchiveDetailBtn">닫기</button>
+            </div>
+            <div style="font-size:0.8rem;opacity:0.8;margin-bottom:10px;">
+              작성자: ${escapeHtml(arc.authorGamertag || "-")} · 유형: ${escapeHtml(arc.inquiryTypeLabel || arc.inquiryType || "-")} · 처리자: ${escapeHtml(arc.handledByNames || arc.completedByName || "-")}
+            </div>
+            <div style="white-space:pre-line;font-size:0.86rem;line-height:1.6;padding:10px;border-radius:8px;background:var(--surface);margin-bottom:10px;">${escapeHtml(arc.content || "")}</div>
+            <div style="font-size:0.82rem;font-weight:700;margin-bottom:6px;">대화 로그 (${msgs.length}건)</div>
+            <div style="max-height:200px;overflow-y:auto;display:grid;gap:6px;">
+              ${
+                msgs.length === 0
+                  ? `<div style="font-size:0.8rem;opacity:0.65;">저장된 대화가 없습니다.</div>`
+                  : msgs
+                      .map(
+                        (m) => `
+                    <div style="font-size:0.82rem;padding:6px 8px;border-radius:6px;background:var(--surface);">
+                      <strong>${escapeHtml(m.senderNickname || m.sender_nickname || "")}</strong>
+                      <span style="font-size:0.72rem;opacity:0.65;">· ${escapeHtml(formatDate(m.createdAt || m.created_at))}</span>
+                      <div>${escapeHtml(m.message || "")}</div>
+                    </div>
+                  `
+                      )
+                      .join("")
+              }
+            </div>
+          `;
+          document.getElementById("closeArchiveDetailBtn")?.addEventListener("click", () => {
+            panel.hidden = true;
+            panel.innerHTML = "";
+          });
         });
       });
     } catch (err) {
