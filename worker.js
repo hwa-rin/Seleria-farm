@@ -1,6 +1,6 @@
 /* =========================
    SELERIA FARM
-   CLOUDFLARE WORKER (INTEGRATED)
+   CLOUDFLARE WORKER (FULL)
 ========================= */
 
 const SESSION_COOKIE = "seleria_session";
@@ -25,13 +25,6 @@ const INQUIRY_TYPE_LABELS = {
   NOTICE: "공지",
   BUG: "버그",
   CASH: "캐시"
-};
-
-const NOTICE_TYPES = ["GENERAL", "POLICY", "PATCH"];
-const NOTICE_TYPE_LABELS = {
-  GENERAL: "전체공지",
-  POLICY: "서버운영방침",
-  PATCH: "패치노트"
 };
 
 const MANAGER_ALLOWED_TYPES = new Set(["ETC", "RECOVERY", "EVENT", "NOTICE"]);
@@ -78,6 +71,14 @@ function isManager(user) {
 
 function canManageRoles(user) {
   return isGM(user);
+}
+
+function isStaffUser(user) {
+  return Boolean(user && (isManager(user) || isGM(user)));
+}
+
+function isGuideUser(user) {
+  return Boolean(user && normalizeRole(user.role) === "GUIDE");
 }
 
 function normalizeInquiryType(rawType) {
@@ -145,6 +146,17 @@ function safeParseJson(raw, fallback) {
     return fallback;
   }
 }
+
+function parseScheduledIso(rawScheduled) {
+  const val = String(rawScheduled || "").trim();
+  if (!val) return null;
+  const parsed = new Date(val);
+  return Number.isNaN(parsed.getTime()) ? "INVALID" : parsed.toISOString();
+}
+
+/* =========================
+   DB TABLE INITIALIZATION
+========================= */
 
 async function ensureVerificationTable(env) {
   await env.DB.prepare(`
@@ -360,6 +372,65 @@ async function ensureSupportTables(env) {
   ]);
 }
 
+async function ensureAllBoardTables(env) {
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS notice_comments (id TEXT PRIMARY KEY, notice_id TEXT NOT NULL, author_id TEXT NOT NULL, author_gamertag TEXT NOT NULL, author_nickname TEXT NOT NULL, author_role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS event_comments (id TEXT PRIMARY KEY, event_id TEXT NOT NULL, author_id TEXT NOT NULL, author_gamertag TEXT NOT NULL, author_nickname TEXT NOT NULL, author_role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS community_posts (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS community_comments (id TEXT PRIMARY KEY, post_id TEXT NOT NULL, author_id TEXT NOT NULL, author_gamertag TEXT NOT NULL, author_nickname TEXT NOT NULL, author_role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)`),
+    env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS notice_reads (
+        notice_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        gamertag TEXT NOT NULL,
+        nickname TEXT NOT NULL,
+        role TEXT NOT NULL,
+        read_at TEXT NOT NULL,
+        PRIMARY KEY (notice_id, user_id)
+      )
+    `)
+  ]);
+
+  for (const tbl of ["notices", "events", "community_posts"]) {
+    try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN scheduled_at TEXT`).run(); } catch {}
+    try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN hashtags_json TEXT DEFAULT '[]'`).run(); } catch {}
+  }
+}
+
+async function ensureStaffGuideTables(env) {
+  await env.DB.batch([
+    env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS staff_guides (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        author_id TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        author_role TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `),
+    env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS staff_guide_reads (
+        guide_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        gamertag TEXT NOT NULL,
+        nickname TEXT NOT NULL,
+        role TEXT NOT NULL,
+        read_at TEXT NOT NULL,
+        PRIMARY KEY (guide_id, user_id)
+      )
+    `)
+  ]);
+}
+
+/* =========================
+   AUDIT & NOTIFICATION HELPERS
+========================= */
+
 async function writeAuditLog(env, request, actor, {
   action,
   targetType,
@@ -552,6 +623,22 @@ function formatInquiryForRole(user, inquiry, collab = null) {
   return base;
 }
 
+/* =========================
+   MASTER GM CACHE CLEAR
+========================= */
+
+async function getCacheMeta(request, env) {
+  await ensureSupportTables(env);
+  const row = await env.DB.prepare(
+    `SELECT meta_value, updated_at FROM system_meta WHERE meta_key = 'cache_epoch' LIMIT 1`
+  ).first();
+  return json({
+    success: true,
+    cacheEpoch: row?.meta_value || "0",
+    updatedAt: row?.updated_at || null
+  });
+}
+
 async function clearCacheByMasterGM(request, env) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
@@ -593,6 +680,10 @@ async function clearCacheByMasterGM(request, env) {
     return errorResponse("캐시 삭제 중 오류가 발생했습니다.", 500);
   }
 }
+
+/* =========================
+   GM 1:1 DIRECT CONTACT
+========================= */
 
 async function listGmDirectTargets(request, env) {
   try {
@@ -901,13 +992,17 @@ async function closeGmDirectForGm(request, env, threadId) {
   }
 }
 
+/* =========================
+   AUTO BACKUP & RESTORE
+========================= */
+
 async function runSystemBackup(env, backupType = "AUTO", actorName = "SYSTEM") {
   await ensureSupportTables(env);
   await ensureAllBoardTables(env);
   await ensureStaffGuideTables(env);
 
   const [usersRes, noticesRes, eventsRes, commRes, inqRes, msgRes, archRes, guideRes, auditRes] = await env.DB.batch([
-    env.DB.prepare(`SELECT id, email, username, nickname, role, created_at, updated_at FROM users LIMIT 1000`),
+    env.DB.prepare(`SELECT id, email, username, nickname, role, created_at FROM users LIMIT 1000`),
     env.DB.prepare(`SELECT * FROM notices LIMIT 500`),
     env.DB.prepare(`SELECT * FROM events LIMIT 500`),
     env.DB.prepare(`SELECT * FROM community_posts LIMIT 500`),
@@ -944,11 +1039,11 @@ async function runSystemBackup(env, backupType = "AUTO", actorName = "SYSTEM") {
   };
 
   let r2Key = null;
-  if (env.INQUIRY_BUCKET) {
+  if (env.INQUIRY_IMAGES) {
     try {
       const { ymd } = getKstDateParts(new Date());
       r2Key = `backups/${ymd}_${backupId}.json`;
-      await env.INQUIRY_BUCKET.put(r2Key, JSON.stringify(payload), {
+      await env.INQUIRY_IMAGES.put(r2Key, JSON.stringify(payload), {
         httpMetadata: { contentType: "application/json" }
       });
     } catch {}
@@ -1103,7 +1198,7 @@ async function restoreBackupByMasterGM(request, env, backupId) {
 }
 
 /* =========================
-   BLOG / CAFE BOARD SYSTEM (NOTICE · EVENT · COMMUNITY + HASHTAGS + NOTIFICATIONS)
+   BOARD SYSTEM
 ========================= */
 
 const BOARD_CONFIG = {
@@ -1150,33 +1245,6 @@ function normalizeHashtags(rawTags) {
     .map((t) => String(t || "").trim().replace(/^#+/, "").replace(/[^가-힣A-Za-z0-9_]/g, ""))
     .filter((t) => t.length >= 1 && t.length <= 25);
   return [...new Set(cleaned)].slice(0, 15);
-}
-
-async function ensureAllBoardTables(env) {
-  await env.DB.batch([
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS notice_comments (id TEXT PRIMARY KEY, notice_id TEXT NOT NULL, author_id TEXT NOT NULL, author_gamertag TEXT NOT NULL, author_nickname TEXT NOT NULL, author_role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS event_comments (id TEXT PRIMARY KEY, event_id TEXT NOT NULL, author_id TEXT NOT NULL, author_gamertag TEXT NOT NULL, author_nickname TEXT NOT NULL, author_role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS community_posts (id TEXT PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, hashtags_json TEXT DEFAULT '[]', author_id TEXT NOT NULL, author_name TEXT NOT NULL, scheduled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS community_comments (id TEXT PRIMARY KEY, post_id TEXT NOT NULL, author_id TEXT NOT NULL, author_gamertag TEXT NOT NULL, author_nickname TEXT NOT NULL, author_role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)`),
-    env.DB.prepare(`
-      CREATE TABLE IF NOT EXISTS notice_reads (
-        notice_id TEXT NOT NULL,
-        user_id TEXT NOT NULL,
-        gamertag TEXT NOT NULL,
-        nickname TEXT NOT NULL,
-        role TEXT NOT NULL,
-        read_at TEXT NOT NULL,
-        PRIMARY KEY (notice_id, user_id)
-      )
-    `)
-  ]);
-
-  for (const tbl of ["notices", "events", "community_posts"]) {
-    try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN scheduled_at TEXT`).run(); } catch {}
-    try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN hashtags_json TEXT DEFAULT '[]'`).run(); } catch {}
-  }
 }
 
 async function notifyAllUsersNewPost(env, boardType, postId, title, actorName) {
@@ -1514,52 +1582,9 @@ async function markNoticeRead(request, env, noticeId) {
   }
 }
 
-function isStaffUser(user) {
-  return Boolean(user && (isManager(user) || isGM(user)));
-}
-
-function isGuideUser(user) {
-  return Boolean(user && normalizeRole(user.role) === "GUIDE");
-}
-
-function parseScheduledIso(rawScheduled) {
-  const val = String(rawScheduled || "").trim();
-  if (!val) return null;
-  const parsed = new Date(val);
-  return Number.isNaN(parsed.getTime()) ? "INVALID" : parsed.toISOString();
-}
-
 /* =========================
-   STAFF GUIDE BOARD & READ RECEIPTS
+   STAFF GUIDE BOARD
 ========================= */
-
-async function ensureStaffGuideTables(env) {
-  await env.DB.batch([
-    env.DB.prepare(`
-      CREATE TABLE IF NOT EXISTS staff_guides (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        content TEXT NOT NULL,
-        author_id TEXT NOT NULL,
-        author_name TEXT NOT NULL,
-        author_role TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )
-    `),
-    env.DB.prepare(`
-      CREATE TABLE IF NOT EXISTS staff_guide_reads (
-        guide_id TEXT NOT NULL,
-        user_id TEXT NOT NULL,
-        gamertag TEXT NOT NULL,
-        nickname TEXT NOT NULL,
-        role TEXT NOT NULL,
-        read_at TEXT NOT NULL,
-        PRIMARY KEY (guide_id, user_id)
-      )
-    `)
-  ]);
-}
 
 function canAccessStaffGuide(user) {
   if (!user) return false;
@@ -1739,239 +1764,6 @@ async function markStaffGuideRead(request, env, guideId) {
     return errorResponse("읽음 확인 처리 중 오류가 발생했습니다.", 500);
   }
 }
-
-async function listAuditLogsByMasterGM(request, env) {
-  try {
-    const user = await getCurrentUser(request, env);
-    if (!user || !isMasterGM(user)) return errorResponse("최초 관리자(HWARIN1824) 전용 기능입니다.", 403);
-    await ensureSupportTables(env);
-    const rows = await env.DB.prepare(`SELECT * FROM audit_logs ORDER BY datetime(created_at) DESC LIMIT 300`).all();
-    return json({
-      success: true,
-      logs: (rows.results || []).map((l) => ({
-        id: l.id,
-        actorName: l.actor_name,
-        actorRole: l.actor_role,
-        action: l.action,
-        targetType: l.target_type,
-        targetId: l.target_id,
-        detail: safeParseJson(l.detail_json, {}),
-        createdAt: l.created_at
-      }))
-    });
-  } catch {
-    return errorResponse("감사 로그를 불러오지 못했습니다.", 500);
-  }
-}
-
-async function deleteAuditLogByMasterGM(request, env, logId) {
-  try {
-    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
-    const user = await getCurrentUser(request, env);
-    if (!user || !isMasterGM(user)) return errorResponse("최초 관리자(HWARIN1824) 전용 기능입니다.", 403);
-    await ensureSupportTables(env);
-
-    if (logId === "ALL") await env.DB.prepare(`DELETE FROM audit_logs`).run();
-    else await env.DB.prepare(`DELETE FROM audit_logs WHERE id = ?`).bind(logId).run();
-    return json({ success: true, message: "감사 로그가 삭제되었습니다." });
-  } catch {
-    return errorResponse("감사 로그 삭제 중 오류가 발생했습니다.", 500);
-  }
-}
-
-async function deleteInquiryByMasterGM(request, env, inquiryId) {
-  try {
-    if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
-    const user = await getCurrentUser(request, env);
-    if (!user) return errorResponse("로그인이 필요합니다.", 401);
-    if (!isMasterGM(user)) return errorResponse("문의 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
-
-    await ensureSupportTables(env);
-    const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
-    if (!inquiry) return errorResponse("삭제할 문의를 찾을 수 없습니다.", 404);
-
-    if (env.INQUIRY_BUCKET) {
-      try {
-        const msgs = await env.DB.prepare(`SELECT attachments_json FROM inquiry_messages WHERE inquiry_id = ?`).bind(inquiryId).all();
-        const urls = new Set(safeParseJson(inquiry.attachments_json, []));
-        for (const m of msgs.results || []) {
-          for (const u of safeParseJson(m.attachments_json, [])) urls.add(u);
-        }
-        for (const url of urls) {
-          const match = String(url).match(/\/api\/attachments\/([^/?#]+)/);
-          if (match && match[1]) await env.INQUIRY_BUCKET.delete(decodeURIComponent(match[1]));
-        }
-      } catch {}
-    }
-
-    await env.DB.batch([
-      env.DB.prepare(`DELETE FROM inquiry_messages WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiry_collaborators WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiry_reports WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiry_archives WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM notifications WHERE inquiry_id = ?`).bind(inquiryId),
-      env.DB.prepare(`DELETE FROM inquiries WHERE id = ?`).bind(inquiryId)
-    ]);
-
-    await writeAuditLog(env, request, user, {
-      action: "INQUIRY_MASTER_DELETE",
-      targetType: "INQUIRY",
-      targetId: inquiryId,
-      detail: { authorGamertag: inquiry.author_gamertag, title: inquiry.title }
-    });
-
-    return json({ success: true, message: "문의 및 관련 기록이 영구 삭제되었습니다." });
-  } catch {
-    return errorResponse("문의 삭제 중 오류가 발생했습니다.", 500);
-  }
-}
-
-export default {
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(runSystemBackup(env, "AUTO_CRON", "SYSTEM_CRON"));
-  },
-
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    const path = url.pathname;
-    const method = request.method;
-
-    if (path === "/api/send-code") return method === "POST" ? sendVerificationCode(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/verify-code") return method === "POST" ? verifyEmailCode(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/register") return method === "POST" ? registerUser(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/login") return method === "POST" ? loginUser(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/profile/nickname") return method === "POST" ? changeNickname(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/me") return method === "GET" ? checkSession(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/logout") return method === "POST" ? logoutUser(request, env) : errorResponse("Method not allowed", 405);
-
-    const publicProfileMatch = path.match(/^\/api\/members\/([a-f0-9-]+)$/i);
-    if (publicProfileMatch) return method === "GET" ? getPublicMemberProfile(request, env, publicProfileMatch[1]) : errorResponse("Method not allowed", 405);
-    if (path === "/api/admin/members") return method === "GET" ? getMemberList(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/admin/members/role") return method === "POST" ? changeMemberRole(request, env) : errorResponse("Method not allowed", 405);
-
-    const memberDeleteMatch = path.match(/^\/api\/admin\/members\/([a-f0-9-]+)$/i);
-    if (memberDeleteMatch) return method === "DELETE" ? deleteMemberByMasterGM(request, env, memberDeleteMatch[1]) : errorResponse("Method not allowed", 405);
-
-    if (path === "/api/admin/cache/clear") {
-      return method === "POST" ? clearCacheByMasterGM(request, env) : errorResponse("Method not allowed", 405);
-    }
-
-    if (path === "/api/admin/backups") {
-      if (method === "GET") return listBackupsByMasterGM(request, env);
-      if (method === "POST") return createManualBackupByMasterGM(request, env);
-      return errorResponse("Method not allowed", 405);
-    }
-    const backupActionMatch = path.match(/^\/api\/admin\/backups\/([a-f0-9-]+)(?:\/(download|restore))?$/i);
-    if (backupActionMatch) {
-      const [, bId, bAct] = backupActionMatch;
-      if (bAct === "download" && method === "GET") return downloadBackupByMasterGM(request, env, bId);
-      if (bAct === "restore" && method === "POST") return restoreBackupByMasterGM(request, env, bId);
-      return errorResponse("Method not allowed", 405);
-    }
-
-    if (path === "/api/gm-direct/targets") {
-      return method === "GET" ? listGmDirectTargets(request, env) : errorResponse("Method not allowed", 405);
-    }
-    if (path === "/api/gm-direct/threads") {
-      if (method === "GET") return listGmDirectThreads(request, env);
-      if (method === "POST") return createGmDirectThread(request, env);
-      return errorResponse("Method not allowed", 405);
-    }
-    const gmDirectSubMatch = path.match(/^\/api\/gm-direct\/threads\/([a-f0-9-]+)(?:\/(messages|close))?$/i);
-    if (gmDirectSubMatch) {
-      const [, tId, sub] = gmDirectSubMatch;
-      if (sub === "messages" && method === "GET") return getGmDirectMessages(request, env, tId);
-      if (sub === "messages" && method === "POST") return postGmDirectMessage(request, env, tId);
-      if (sub === "close" && method === "POST") return closeGmDirectForGm(request, env, tId);
-      return errorResponse("Method not allowed", 405);
-    }
-
-    const boardRouteMatch = path.match(/^\/api\/(notices|events|community)(?:\/([a-f0-9-]+)(?:\/(comments|read)(?:\/([a-f0-9-]+))?)?)?$/i);
-    if (boardRouteMatch) {
-      const [, rawBoard, postId, sub, commentId] = boardRouteMatch;
-      const bType = rawBoard === "notices" ? "notice" : rawBoard === "events" ? "event" : "community";
-      if (!postId) {
-        if (method === "GET") return listRichPosts(request, env, bType);
-        if (method === "POST") return createRichPost(request, env, bType);
-        return errorResponse("Method not allowed", 405);
-      }
-      if (!sub) {
-        if (method === "PUT") return updateRichPost(request, env, bType, postId);
-        if (method === "DELETE") return deleteRichPost(request, env, bType, postId);
-        return errorResponse("Method not allowed", 405);
-      }
-      if (sub === "read" && bType === "notice" && method === "POST") {
-        return markNoticeRead(request, env, postId);
-      }
-      if (sub === "comments" && !commentId) {
-        if (method === "GET") return listRichComments(request, env, bType, postId);
-        if (method === "POST") return createRichComment(request, env, bType, postId);
-        return errorResponse("Method not allowed", 405);
-      }
-      if (sub === "comments" && commentId && method === "DELETE") {
-        return deleteRichComment(request, env, bType, postId, commentId);
-      }
-      return errorResponse("Method not allowed", 405);
-    }
-
-    if (path === "/api/staff-guides") {
-      if (method === "GET") return listStaffGuides(request, env);
-      if (method === "POST") return createStaffGuide(request, env);
-      return errorResponse("Method not allowed", 405);
-    }
-    const staffGuideMatch = path.match(/^\/api\/staff-guides\/([a-f0-9-]+)(?:\/(read))?$/i);
-    if (staffGuideMatch) {
-      const [, guideId, sub] = staffGuideMatch;
-      if (!sub && method === "PUT") return updateStaffGuide(request, env, guideId);
-      if (!sub && method === "DELETE") return deleteStaffGuide(request, env, guideId);
-      if (sub === "read" && method === "POST") return markStaffGuideRead(request, env, guideId);
-      return errorResponse("Method not allowed", 405);
-    }
-
-    if (path === "/api/audit-logs") {
-      if (method === "GET") return listAuditLogsByMasterGM(request, env);
-      if (method === "DELETE") return deleteAuditLogByMasterGM(request, env, "ALL");
-      return errorResponse("Method not allowed", 405);
-    }
-    const auditMatch = path.match(/^\/api\/audit-logs\/([a-f0-9-]+)$/i);
-    if (auditMatch) return method === "DELETE" ? deleteAuditLogByMasterGM(request, env, auditMatch[1]) : errorResponse("Method not allowed", 405);
-
-    if (path === "/api/inquiries") {
-      if (method === "GET") return listInquiries(request, env);
-      if (method === "POST") return createInquiry(request, env);
-      return errorResponse("Method not allowed", 405);
-    }
-    const inquirySubMatch = path.match(/^\/api\/inquiries\/([a-f0-9-]+)(?:\/(messages|claim|call-gm|complete))?$/i);
-    if (inquirySubMatch) {
-      const [, inquiryId, sub] = inquirySubMatch;
-      if (!sub && method === "GET") return getInquiryDetail(request, env, inquiryId);
-      if (!sub && method === "DELETE") return deleteInquiryByMasterGM(request, env, inquiryId);
-      if (sub === "messages" && method === "GET") return getInquiryMessages(request, env, inquiryId);
-      if (sub === "messages" && method === "POST") return postInquiryMessage(request, env, inquiryId);
-      if (sub === "claim" && method === "POST") return claimInquiry(request, env, inquiryId);
-      if (sub === "call-gm" && method === "POST") return callGMForInquiry(request, env, inquiryId);
-      if (sub === "complete" && method === "POST") return completeInquiryDirectlyByGM(request, env, inquiryId);
-      return errorResponse("Method not allowed", 405);
-    }
-
-    if (path === "/api/archives") return method === "GET" ? listArchives(request, env) : errorResponse("Method not allowed", 405);
-    const archiveDeleteMatch = path.match(/^\/api\/archives\/([^/]+)$/);
-    if (archiveDeleteMatch) return method === "DELETE" ? deleteArchiveByMasterGM(request, env, archiveDeleteMatch[1]) : errorResponse("Method not allowed", 405);
-
-    if (path === "/api/stats/monthly") return method === "GET" ? getMonthlyStats(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/notifications") return method === "GET" ? listNotifications(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/notifications/read") return method === "POST" ? markNotificationRead(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/push/subscribe") return method === "POST" ? subscribePush(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/upload/inquiry-image") return method === "POST" ? uploadInquiryImage(request, env) : errorResponse("Method not allowed", 405);
-
-    const attachmentMatch = path.match(/^\/api\/attachments\/([^/]+)$/);
-    if (attachmentMatch) return method === "GET" ? getInquiryAttachment(request, env, attachmentMatch[1]) : errorResponse("Method not allowed", 405);
-
-    if (path === "/api" || path.startsWith("/api/")) return errorResponse("API endpoint not found", 404);
-    if (!env.ASSETS) return new Response("ASSETS 바인딩이 연결되지 않았습니다.", { status: 500 });
-    return env.ASSETS.fetch(request);
-  }
-};
 
 /* =========================
    INQUIRIES / CHAT / ARCHIVE / STATS / NOTIFICATIONS / AUDIT
@@ -3624,7 +3416,7 @@ async function getCurrentUser(request, env) {
     username: user.username,
     nickname: user.nickname,
     role,
-    roleName: master ? "GM (최초관리자)" : (ROLE_NAMES[role] || role),
+    roleName: master ? "GM (최초관리자)" : (ROLE_NAMES[effectiveRole] || role),
     isMasterGM: master,
     canManageRoles: isGM({ ...user, role }),
     canViewArchive: isGM({ ...user, role }),
@@ -3656,7 +3448,7 @@ async function sendVerificationCode(request, env) {
 
     if (!env.RESEND_API_KEY) return errorResponse("이메일 발송 서비스(RESEND_API_KEY)가 설정되지 않았습니다.", 500);
 
-    const resendRes = await fetch("[https://api.resend.com/emails](https://api.resend.com/emails)", {
+    const resendRes = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -3891,12 +3683,36 @@ async function updateMemberRole(request, env) {
   }
 }
 
+/* =========================
+   API ROUTER & ENTRYPOINT
+========================= */
+
 async function handleApi(request, env, pathname) {
   const method = request.method.toUpperCase();
 
   if (pathname === "/api/health" && method === "GET") return json({ ok: true, service: "seleria-farm-worker" });
   if (pathname === "/api/cache/meta" && method === "GET") return getCacheMeta(request, env);
-  if (pathname === "/api/admin/cache/clear" && method === "POST") return clearAdminSelectedCache(request, env);
+  if (pathname === "/api/admin/cache/clear" && method === "POST") return clearCacheByMasterGM(request, env);
+
+  if (pathname === "/api/admin/backups" && method === "GET") return listBackupsByMasterGM(request, env);
+  if (pathname === "/api/admin/backups" && method === "POST") return createManualBackupByMasterGM(request, env);
+  const backupActionMatch = pathname.match(/^\/api\/admin\/backups\/([a-f0-9-]+)(?:\/(download|restore))?$/i);
+  if (backupActionMatch) {
+    const [, bId, bAct] = backupActionMatch;
+    if (bAct === "download" && method === "GET") return downloadBackupByMasterGM(request, env, bId);
+    if (bAct === "restore" && method === "POST") return restoreBackupByMasterGM(request, env, bId);
+  }
+
+  if (pathname === "/api/gm-direct/targets" && method === "GET") return listGmDirectTargets(request, env);
+  if (pathname === "/api/gm-direct/threads" && method === "GET") return listGmDirectThreads(request, env);
+  if (pathname === "/api/gm-direct/threads" && method === "POST") return createGmDirectThread(request, env);
+  const gmDirectSubMatch = pathname.match(/^\/api\/gm-direct\/threads\/([a-f0-9-]+)(?:\/(messages|close))?$/i);
+  if (gmDirectSubMatch) {
+    const [, tId, sub] = gmDirectSubMatch;
+    if (sub === "messages" && method === "GET") return getGmDirectMessages(request, env, tId);
+    if (sub === "messages" && method === "POST") return postGmDirectMessage(request, env, tId);
+    if (sub === "close" && method === "POST") return closeGmDirectForGm(request, env, tId);
+  }
 
   if (pathname === "/api/send-code" && method === "POST") return sendVerificationCode(request, env);
   if (pathname === "/api/verify-code" && method === "POST") return verifyEmailCode(request, env);
@@ -4002,6 +3818,10 @@ async function handleApi(request, env, pathname) {
 }
 
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runSystemBackup(env, "AUTO_CRON", "SYSTEM_CRON"));
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     const pathname = url.pathname;
