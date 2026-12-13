@@ -3403,41 +3403,48 @@ function timingSafeEqualStr(a, b) {
 }
 
 async function verifyPassword(password, storedHash) {
-  if (!storedHash) return false;
+  if (!password || !storedHash || typeof storedHash !== "string") return false;
   const enc = new TextEncoder();
 
-  // 기존 형식 지원: pbkdf2_sha256$<iterations>$<salt>$<hash>
-  if (storedHash.startsWith("pbkdf2_")) {
-    const parts = storedHash.split("$");
-    if (parts.length !== 4) return false;
-    const [, iterStr, salt, expectedHash] = parts;
-    const iterations = Number(iterStr);
-    if (!salt || !expectedHash || !Number.isFinite(iterations) || iterations <= 0) return false;
+  try {
+    // 기존 형식 지원: pbkdf2_sha256$<iterations>$<salt>$<hash>
+    if (storedHash.startsWith("pbkdf2_")) {
+      const parts = storedHash.split("$");
+      if (parts.length !== 4) return false;
+      const [, iterStr, salt, expectedHash] = parts;
+      const iterations = Number(iterStr);
+      if (!salt || !expectedHash || !Number.isFinite(iterations) || iterations <= 0 || iterations > 1000000) {
+        return false;
+      }
 
-    const keyMaterial = await crypto.subtle.importKey(
-      "raw",
-      enc.encode(password),
-      { name: "PBKDF2" },
-      false,
-      ["deriveBits"]
-    );
-    const bits = await crypto.subtle.deriveBits(
-      { name: "PBKDF2", salt: enc.encode(salt), iterations, hash: "SHA-256" },
-      keyMaterial,
-      256
-    );
-    const bytes = new Uint8Array(bits);
-    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    const b64 = btoa(String.fromCharCode(...bytes));
-    return timingSafeEqualStr(hex, expectedHash) || timingSafeEqualStr(b64, expectedHash);
-  }
+      const keyMaterial = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(password),
+        { name: "PBKDF2" },
+        false,
+        ["deriveBits"]
+      );
+      const bits = await crypto.subtle.deriveBits(
+        { name: "PBKDF2", salt: enc.encode(salt), iterations, hash: "SHA-256" },
+        keyMaterial,
+        256
+      );
+      const bytes = new Uint8Array(bits);
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      const b64 = btoa(String.fromCharCode(...bytes));
+      return timingSafeEqualStr(hex, expectedHash) || timingSafeEqualStr(b64, expectedHash);
+    }
 
-  // 콜론 형식 지원: <salt>:<hash>
-  if (storedHash.includes(":")) {
-    const [salt, originalHash] = storedHash.split(":");
-    const computed = await hashPassword(password, salt);
-    const [, computedHash] = computed.split(":");
-    return timingSafeEqualStr(computedHash, originalHash);
+    // 콜론 형식 지원: <salt>:<hash>
+    if (storedHash.includes(":")) {
+      const [salt, originalHash] = storedHash.split(":");
+      if (!salt || !originalHash) return false;
+      const computed = await hashPassword(password, salt);
+      const [, computedHash] = computed.split(":");
+      return timingSafeEqualStr(computedHash, originalHash);
+    }
+  } catch {
+    return false;
   }
 
   return false;
