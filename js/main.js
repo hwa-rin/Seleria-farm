@@ -344,7 +344,6 @@
     openForgotBtn?.addEventListener("click", showForgotPasswordForm);
     backToLoginBtn?.addEventListener("click", () => switchAuthTab("login"));
 
-    // 로그인
     loginForm?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const username = String(document.getElementById("loginUsername")?.value || "").trim();
@@ -365,7 +364,6 @@
       }
     });
 
-    // 회원가입 이메일 인증코드 발송
     sendCodeBtn?.addEventListener("click", async () => {
       const email = String(document.getElementById("regEmail")?.value || "").trim();
       if (!email) {
@@ -387,7 +385,6 @@
       }
     });
 
-    // 회원가입 인증코드 확인
     verifyCodeBtn?.addEventListener("click", async () => {
       const email = String(document.getElementById("regEmail")?.value || "").trim();
       const code = String(document.getElementById("verifyCodeInput")?.value || "").trim();
@@ -410,7 +407,6 @@
       }
     });
 
-    // 회원가입 제출
     registerForm?.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!emailVerified) {
@@ -448,7 +444,6 @@
       }
     });
 
-    // 비밀번호 찾기 인증번호 발송
     sendResetCodeBtn?.addEventListener("click", async () => {
       const email = String(document.getElementById("resetEmail")?.value || "").trim();
       if (!email) {
@@ -467,7 +462,6 @@
       }
     });
 
-    // 비밀번호 재설정 제출
     forgotForm?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const email = String(document.getElementById("resetEmail")?.value || "").trim();
@@ -594,6 +588,8 @@
         return;
       }
 
+      const canDeleteMember = Boolean(currentUser?.isMasterGM);
+
       container.innerHTML = users
         .map(
           (u) => `
@@ -603,7 +599,7 @@
               <span style="font-size:0.8rem;opacity:0.75;">(${escapeHtml(u.username)})</span>
               <div style="font-size:0.75rem;opacity:0.7;">${escapeHtml(u.email || "-")}</div>
             </div>
-            <div style="display:flex;gap:6px;align-items:center;">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
               <select data-role-select="${escapeHtml(u.id)}" style="padding:6px 8px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border);" ${u.isMasterGM ? "disabled" : ""}>
                 <option value="USER" ${u.role === "USER" ? "selected" : ""}>USER</option>
                 <option value="GUIDE" ${u.role === "GUIDE" ? "selected" : ""}>GUIDE</option>
@@ -611,6 +607,11 @@
                 <option value="GM" ${u.role === "GM" ? "selected" : ""}>GM</option>
               </select>
               <button type="button" class="header-button" data-save-role="${escapeHtml(u.id)}" ${u.isMasterGM ? "disabled" : ""}>적용</button>
+              ${
+                canDeleteMember && !u.isMasterGM
+                  ? `<button type="button" class="header-button" data-delete-member="${escapeHtml(u.id)}" data-member-name="${escapeHtml(u.nickname)}" style="border-color:rgba(248,113,113,0.5);color:#fca5a5;">삭제</button>`
+                  : ""
+              }
             </div>
           </div>
         `
@@ -628,6 +629,23 @@
               body: { userId: uid, role }
             });
             setFormMessage(msgEl, "권한이 변경되었습니다.");
+          } catch (err) {
+            setFormMessage(msgEl, err.message, true);
+          }
+        });
+      });
+
+      container.querySelectorAll("[data-delete-member]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const uid = btn.getAttribute("data-delete-member");
+          const mName = btn.getAttribute("data-member-name") || "회원";
+          if (!confirm(`${mName} 계정을 영구 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.`)) return;
+          try {
+            const res = await apiRequest(`/api/admin/members/${encodeURIComponent(uid)}`, {
+              method: "DELETE"
+            });
+            setFormMessage(msgEl, res.message || "회원 계정이 삭제되었습니다.");
+            await loadMembersList();
           } catch (err) {
             setFormMessage(msgEl, err.message, true);
           }
@@ -664,15 +682,16 @@
       }
 
       listEl.innerHTML = items
-        .map(
-          (n) => `
-          <div class="notification-item ${n.isRead ? "" : "unread"}" data-notif-id="${escapeHtml(n.id)}" data-notif-view="${escapeHtml(n.targetView || (n.inquiryId ? "support" : ""))}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;">
-            <div style="font-size:0.84rem;font-weight:${n.isRead ? "400" : "700"};">${escapeHtml(n.title || n.body || n.message || "")}</div>
-            ${n.body && n.title ? `<div style="font-size:0.76rem;opacity:0.8;margin-top:2px;">${escapeHtml(n.body)}</div>` : ""}
-            <div style="font-size:0.72rem;opacity:0.7;margin-top:2px;">${escapeHtml(formatDate(n.createdAt))}</div>
-          </div>
-        `
-        )
+        .map((n) => {
+          const targetView = n.targetView || (n.inquiryId ? "support" : "");
+          return `
+            <div class="notification-item ${n.isRead ? "" : "unread"}" data-notif-id="${escapeHtml(n.id)}" data-notif-view="${escapeHtml(targetView)}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;">
+              <div style="font-size:0.84rem;font-weight:${n.isRead ? "400" : "700"};">${escapeHtml(n.title || n.body || n.message || "")}</div>
+              ${n.body && n.title ? `<div style="font-size:0.76rem;opacity:0.8;margin-top:2px;">${escapeHtml(n.body)}</div>` : ""}
+              <div style="font-size:0.72rem;opacity:0.7;margin-top:2px;">${escapeHtml(formatDate(n.createdAt))}</div>
+            </div>
+          `;
+        })
         .join("");
 
       listEl.querySelectorAll("[data-notif-id]").forEach((el) => {
@@ -744,7 +763,26 @@
         return alert("이 브라우저는 알림 기능을 지원하지 않습니다.");
       }
       const perm = await Notification.requestPermission();
-      alert(perm === "granted" ? "브라우저 알림이 허용되었습니다." : "알림 권한이 허용되지 않았습니다.");
+      if (perm !== "granted") {
+        return alert("알림 권한이 허용되지 않았습니다.");
+      }
+
+      if (currentUser && "serviceWorker" in navigator && "PushManager" in window) {
+        try {
+          const reg = await navigator.serviceWorker.ready;
+          const sub = await reg.pushManager.getSubscription();
+          if (sub) {
+            await apiRequest("/api/push/subscribe", {
+              method: "POST",
+              body: { subscription: sub.toJSON() }
+            });
+          }
+        } catch {
+          // 서비스 워커 구독 미설정 시 브라우저 알림 허용만 안내
+        }
+      }
+
+      alert("브라우저 알림이 허용되었습니다.");
     });
   }
 
