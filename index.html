@@ -245,7 +245,7 @@
     </div>
     <div class="inquiry-type-tabs" id="inquiryTypeTabs">
       <button type="button" class="active" data-type="ALL">전체</button>
-      <button type="button" data-type="ETC">기타</button>
+      <button type="button" class="active" data-type="ETC">기타</button>
       <button type="button" data-type="RECOVERY">복구</button>
       <button type="button" data-type="EVENT">이벤트</button>
       <button type="button" data-type="NOTICE">공지</button>
@@ -309,7 +309,7 @@
     <button type="button" class="logout-button" id="logoutBtn">LOGOUT</button>
   </aside>
 
-  <!-- 06. LOGIN / REGISTER MODAL -->
+  <!-- 06. LOGIN / REGISTER / FORGOT PW MODAL -->
   <div class="modal-overlay" id="authModalOverlay">
     <div class="auth-modal">
       <button type="button" class="modal-close" id="closeAuthModalBtn" aria-label="닫기">×</button>
@@ -330,6 +330,10 @@
 
         <label for="loginPassword">비밀번호</label>
         <input type="password" id="loginPassword" required autocomplete="current-password" />
+
+        <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+          <button type="button" id="openForgotPwBtn" style="border:0;background:transparent;color:var(--accent);font-size:0.78rem;text-decoration:underline;">비밀번호를 잊으셨나요?</button>
+        </div>
 
         <div class="form-message" id="loginMessage"></div>
         <button type="submit" class="submit-button" id="loginSubmitBtn">LOGIN</button>
@@ -363,6 +367,27 @@
         <p class="form-notice">※ 가입 후 Xbox 게이머태그는 변경할 수 없으니 신중히 입력해 주세요.</p>
         <div class="form-message" id="registerMessage"></div>
         <button type="submit" class="submit-button" id="registerSubmitBtn" disabled>이메일 인증 후 가입 가능</button>
+      </form>
+
+      <form id="forgotPwForm" hidden>
+        <label for="resetEmail">가입한 이메일</label>
+        <div style="display:flex;gap:8px;">
+          <input type="email" id="resetEmail" required autocomplete="email" placeholder="example@domain.com" />
+          <button type="button" id="sendResetCodeBtn">인증번호 발송</button>
+        </div>
+
+        <label for="resetCode">인증번호 6자리</label>
+        <input type="text" id="resetCode" required maxlength="6" placeholder="6자리 인증번호" />
+
+        <label for="resetNewPassword">새 비밀번호 (8자 이상)</label>
+        <input type="password" id="resetNewPassword" required minlength="8" autocomplete="new-password" />
+
+        <label for="resetNewPasswordConfirm">새 비밀번호 확인</label>
+        <input type="password" id="resetNewPasswordConfirm" required minlength="8" autocomplete="new-password" />
+
+        <div class="form-message" id="resetPwMessage"></div>
+        <button type="submit" class="submit-button" id="resetPwSubmitBtn">비밀번호 변경</button>
+        <button type="button" class="logout-button" id="backToLoginBtn" style="margin-top:8px;">로그인으로 돌아가기</button>
       </form>
     </div>
   </div>
