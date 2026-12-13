@@ -1575,6 +1575,11 @@ async function markNoticeRead(request, env, noticeId) {
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
 
+    const role = normalizeRole(user.role);
+    if (role !== "GUIDE" && role !== "MANAGER") {
+      return errorResponse("공지 읽음 확인은 GUIDE 및 MANAGER만 가능합니다.", 403);
+    }
+
     await ensureAllBoardTables(env);
     const notice = await env.DB.prepare(`SELECT id FROM notices WHERE id = ? LIMIT 1`).bind(noticeId).first();
     if (!notice) return errorResponse("공지사항을 찾을 수 없습니다.", 404);
@@ -1586,7 +1591,7 @@ async function markNoticeRead(request, env, noticeId) {
         nickname = excluded.nickname,
         role = excluded.role,
         read_at = excluded.read_at
-    `).bind(noticeId, user.id, user.username, user.nickname, user.role, new Date().toISOString()).run();
+    `).bind(noticeId, user.id, user.username, user.nickname, role, new Date().toISOString()).run();
 
     return json({ success: true, message: "공지사항 읽음 확인이 완료되었습니다." });
   } catch {
