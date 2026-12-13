@@ -1,1292 +1,837 @@
-/* =========================================================
-   SELERIA FARM — MAIN CLIENT SCRIPT (FULL REWRITE)
-========================================================= */
+/* =========================
+   SELERIA FARM MAIN SCRIPT
+   (THEME · AUTH · FORGOT PW · PROFILE · NOTIFICATIONS · DRAWER · MODALS)
+========================= */
 
-const API_BASE_URL = '/api';
-const NOTIFICATION_POLL_INTERVAL_MS = 20000;
-
-const INQUIRY_TYPE_LABELS = {
-  ALL: '전체',
-  ETC: '기타',
-  RECOVERY: '복구',
-  EVENT: '이벤트',
-  NOTICE: '공지',
-  BUG: '버그',
-  CASH: '캐시'
-};
-
-const INQUIRY_STATUS_LABELS = {
-  UNASSIGNED: '미처리',
-  IN_PROGRESS: '처리중',
-  ARCHIVED: '처리완료'
-};
-
-const CONTENT_DETAILS = {
-  farming: {
-    code: '01 · FARMING',
-    title: '계절 농사',
-    subtitle: '사계절 작물 재배와 농장 성장 콘텐츠',
-    summary: '봄·여름·가을·겨울 계절 흐름에 맞춰 특산 작물을 파종하고 수확하여 농장을 확장하는 핵심 생활 콘텐츠입니다.',
-    points: [
-      '계절별 성장 조건과 수확 특성을 활용한 농장 운영',
-      '수확물을 활용한 요리 재료 공급 및 상점 거래 연계',
-      '세부 작물 목록, 성장 시간 및 수익 수치는 밸런스 확정 후 반영 예정'
-    ]
-  },
-  mining: {
-    code: '02 · MINING',
-    title: '광물 채광',
-    subtitle: '광맥 탐사와 희귀 광물·보석 채취',
-    summary: '신비로운 광산 구역에서 각종 광석과 보석을 채굴하여 장비 제작·강화 및 공방 재료로 활용하는 콘텐츠입니다.',
-    points: [
-      '구역별 광물 분포 및 채광 숙련도 연계',
-      '채굴 자원을 통한 도구·장비 제작 및 생활 아이템 가공',
-      '세부 드롭률 및 채광 수치 가이드는 정식 오픈 전 업데이트 예정'
-    ]
-  },
-  fishing: {
-    code: '03 · FISHING',
-    title: '별빛 낚시',
-    subtitle: '시간대·날씨별 고유 어종 수집과 도감',
-    summary: '낮과 밤, 날씨 변화에 따라 달라지는 낚시터에서 고유 어종을 낚아 도감을 채우고 보상을 얻는 콘텐츠입니다.',
-    points: [
-      '시간대·날씨·낚시터 조건에 따른 어종 출현 차이',
-      '어종 도감 완성 및 요리·거래 연계 활용',
-      '상세 어종 목록과 획득 수치는 추후 공지 및 가이드를 통해 안내 예정'
-    ]
-  },
-  hunting: {
-    code: '04 · HUNTING',
-    title: '필드 사냥',
-    subtitle: '필드 몬스터 토벌과 전리품 제작',
-    summary: '위험 지역과 필드를 탐험하며 몬스터를 공략하고 전리품을 모아 모험 장비를 갖추는 전투·탐험 콘텐츠입니다.',
-    points: [
-      '필드 구역별 몬스터 패턴 및 전리품 드롭 구성',
-      '생활 콘텐츠(요리·채광 등)와 결합한 안정적인 사냥 준비',
-      '상세 몬스터 스펙 및 보상 수치는 테스트 후 확정 반영 예정'
-    ]
-  },
-  cooking: {
-    code: '05 · COOKING',
-    title: '미식 요리',
-    subtitle: '농작물·어획물 조합과 플레이 버프',
-    summary: '농사, 낚시, 사냥 등으로 얻은 재료를 조합해 다양한 요리를 만들고 모험에 도움이 되는 효과를 얻는 콘텐츠입니다.',
-    points: [
-      '직접 수확한 작물과 어획물을 활용한 레시피 제작',
-      '요리 등급 및 조합에 따른 유용한 버프 효과 제공',
-      '세부 레시피 목록 및 효과 수치는 추후 업데이트 예정'
-    ]
-  }
-};
-
-window.currentUser = null;
-let isEmailVerified = false;
-let currentDrawerType = 'ALL';
-let cachedInquiries = [];
-let notificationTimer = null;
-
-const elements = {
-  themeToggle: document.getElementById('themeToggle'),
-  menuToggle: document.getElementById('menuToggle'),
-  mainNav: document.getElementById('mainNav'),
-  openAuthBtn: document.getElementById('openAuthBtn'),
-  openProfileBtn: document.getElementById('openProfileBtn'),
-  notificationWrapper: document.getElementById('notificationWrapper'),
-  notificationBellBtn: document.getElementById('notificationBellBtn'),
-  notificationBadge: document.getElementById('notificationBadge'),
-  notificationDropdown: document.getElementById('notificationDropdown'),
-  notificationList: document.getElementById('notificationList'),
-  markAllReadBtn: document.getElementById('markAllReadBtn'),
-  enablePushBtn: document.getElementById('enablePushBtn'),
-  supportBtn: document.getElementById('supportBtn'),
-  openInquiryDrawerBtn: document.getElementById('openInquiryDrawerBtn'),
-  inquiryDrawerCountBadge: document.getElementById('inquiryDrawerCountBadge'),
-  inquiryDrawerBackdrop: document.getElementById('inquiryDrawerBackdrop'),
-  inquiryDrawer: document.getElementById('inquiryDrawer'),
-  closeInquiryDrawerBtn: document.getElementById('closeInquiryDrawerBtn'),
-  inquiryTypeTabs: document.querySelectorAll('#inquiryTypeTabs button'),
-  inquiryDrawerList: document.getElementById('inquiryDrawerList'),
-  contentCards: document.querySelectorAll('.content-card[data-content-key]'),
-  contentDetailModalOverlay: document.getElementById('contentDetailModalOverlay'),
-  closeContentDetailBtn: document.getElementById('closeContentDetailBtn'),
-  contentDetailCode: document.getElementById('contentDetailCode'),
-  contentDetailTitle: document.getElementById('contentDetailTitle'),
-  contentDetailSubtitle: document.getElementById('contentDetailSubtitle'),
-  contentDetailBody: document.getElementById('contentDetailBody'),
-  authModalOverlay: document.getElementById('authModalOverlay'),
-  closeAuthModalBtn: document.getElementById('closeAuthModalBtn'),
-  authModalTitle: document.getElementById('authModalTitle'),
-  authModalDesc: document.getElementById('authModalDesc'),
-  authTabs: document.querySelectorAll('.auth-tabs button'),
-  loginForm: document.getElementById('loginForm'),
-  registerForm: document.getElementById('registerForm'),
-  loginMessage: document.getElementById('loginMessage'),
-  registerMessage: document.getElementById('registerMessage'),
-  loginSubmitBtn: document.getElementById('loginSubmitBtn'),
-  registerSubmitBtn: document.getElementById('registerSubmitBtn'),
-  regEmail: document.getElementById('regEmail'),
-  sendCodeBtn: document.getElementById('sendCodeBtn'),
-  verifyCodeBox: document.getElementById('verifyCodeBox'),
-  verifyCodeInput: document.getElementById('verifyCodeInput'),
-  verifyCodeBtn: document.getElementById('verifyCodeBtn'),
-  emailVerifyMessage: document.getElementById('emailVerifyMessage'),
-  regUsername: document.getElementById('regUsername'),
-  regNickname: document.getElementById('regNickname'),
-  regPassword: document.getElementById('regPassword'),
-  regPasswordConfirm: document.getElementById('regPasswordConfirm'),
-  profileBackdrop: document.getElementById('profileBackdrop'),
-  profileSidebar: document.getElementById('profileSidebar'),
-  closeProfileBtn: document.getElementById('closeProfileBtn'),
-  profileNickname: document.getElementById('profileNickname'),
-  profileRoleBadge: document.getElementById('profileRoleBadge'),
-  profileUsername: document.getElementById('profileUsername'),
-  profileNicknameText: document.getElementById('profileNicknameText'),
-  profileCreatedAt: document.getElementById('profileCreatedAt'),
-  logoutBtn: document.getElementById('logoutBtn'),
-  staffQuickMenuSection: document.getElementById('staffQuickMenuSection'),
-  openArchiveLinkBtn: document.getElementById('openArchiveLinkBtn'),
-  openStatsLinkBtn: document.getElementById('openStatsLinkBtn'),
-  toggleNicknameEditBtn: document.getElementById('toggleNicknameEditBtn'),
-  nicknameEditBox: document.getElementById('nicknameEditBox'),
-  newNicknameInput: document.getElementById('newNicknameInput'),
-  saveNicknameBtn: document.getElementById('saveNicknameBtn'),
-  adminMenuSection: document.getElementById('adminMenuSection'),
-  openMemberModalBtn: document.getElementById('openMemberModalBtn'),
-  memberModalOverlay: document.getElementById('memberModalOverlay'),
-  closeMemberModalBtn: document.getElementById('closeMemberModalBtn'),
-  memberModalMessage: document.getElementById('memberModalMessage'),
-  memberListContainer: document.getElementById('memberListContainer')
-};
-
-document.addEventListener('DOMContentLoaded', async () => {
-  initTheme();
-  bindEvents();
-  await restoreSession();
-});
-
-function initTheme() {
-  const savedTheme = localStorage.getItem('seleria_theme') || 'dark';
-  applyTheme(savedTheme);
-}
-
-function applyTheme(theme) {
-  const safeTheme = theme === 'light' ? 'light' : 'dark';
-  document.body.setAttribute('data-theme', safeTheme);
-  localStorage.setItem('seleria_theme', safeTheme);
-  if (elements.themeToggle) {
-    elements.themeToggle.textContent = safeTheme === 'dark' ? '☼' : '☾';
-  }
-}
-
-async function apiRequest(endpoint, options = {}) {
-  const headers = {
-    'Content-Type': 'application/json',
-    ...(options.headers || {})
+(function () {
+  const CONTENT_DETAILS = {
+    farming: {
+      code: "01 · FARMING",
+      title: "계절 농사",
+      subtitle: "사계절 변화에 맞춰 특산 작물을 재배하고 농장을 성장시키는 핵심 생활 콘텐츠입니다.",
+      items: [
+        "봄·여름·가을·겨울 계절별로 재배 가능한 고유 씨앗과 작물이 달라집니다.",
+        "물주기, 비료 사용, 농기구 업그레이드를 통해 수확 등급과 생산량을 높일 수 있습니다.",
+        "수확한 작물은 상점 판매, 요리 제작, 유저 거래 등 다양한 경제 활동에 활용됩니다."
+      ]
+    },
+    mining: {
+      code: "02 · MINING",
+      title: "광물 채광",
+      subtitle: "신비로운 광산에서 희귀 광석과 보석을 채굴해 장비를 제작하고 강화하세요.",
+      items: [
+        "광산 층수가 깊어질수록 더 희귀한 광물과 보석이 등장합니다.",
+        "채굴한 광물을 제련하여 곡괭이·도끼 등 생활 도구와 전투 장비를 강화할 수 있습니다.",
+        "특별 광맥 이벤트 시간에는 추가 보석 드롭 기회를 얻을 수 있습니다."
+      ]
+    },
+    fishing: {
+      code: "03 · FISHING",
+      title: "별빛 낚시",
+      subtitle: "시간대와 날씨에 따라 달라지는 고유 어종을 낚아 도감을 완성하세요.",
+      items: [
+        "아침·낮·밤 시간대와 맑음·비 날씨 조건에 따라 출현하는 물고기가 달라집니다.",
+        "물고기 크기와 등급에 따라 도감 보상을 획득하고 칭호를 해금할 수 있습니다.",
+        "희귀 어종은 고급 요리 재료나 수집품으로 높은 가치를 지닙니다."
+      ]
+    },
+    hunting: {
+      code: "04 · HUNTING",
+      title: "필드 사냥",
+      subtitle: "필드 몬스터를 공략하고 전리품을 모아 모험 장비를 갖추세요.",
+      items: [
+        "사냥터 구역마다 난이도와 출현 몬스터가 다르게 구성되어 있습니다.",
+        "몬스터 전리품으로 무기·방어구 제작 재료 및 강화석을 획득할 수 있습니다.",
+        "보스 몬스터 토벌 시 희귀 장비 도안과 특별 보상을 얻을 수 있습니다."
+      ]
+    },
+    cooking: {
+      code: "05 · COOKING",
+      title: "미식 요리",
+      subtitle: "직접 수확한 재료로 요리를 제작하고 모험에 도움이 되는 버프를 얻으세요.",
+      items: [
+        "농작물, 어획물, 사냥 재료를 조합해 다양한 레시피의 요리를 만들 수 있습니다.",
+        "요리 섭취 시 이동 속도, 채광 효율, 전투 능력치 등 유용한 버프가 적용됩니다.",
+        "고등급 요리는 마을 상점 납품 및 유저 간 거래에서 인기가 높습니다."
+      ]
+    }
   };
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    headers
-  });
+  let currentUser = null;
+  let emailVerified = false;
+  let notificationTimer = null;
 
-  let data = {};
-  try {
-    data = await response.json();
-  } catch {
-    data = {};
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
-  if (!response.ok) {
-    throw new Error(data.error || data.message || '요청 처리 중 오류가 발생했습니다.');
-  }
-
-  return data;
-}
-
-function setMobileNavOpen(open) {
-  if (!elements.mainNav) return;
-  elements.mainNav.classList.toggle('active', Boolean(open));
-  elements.menuToggle?.setAttribute('aria-expanded', String(Boolean(open)));
-}
-
-function bindEvents() {
-  elements.themeToggle?.addEventListener('click', () => {
-    const current = document.body.getAttribute('data-theme');
-    applyTheme(current === 'dark' ? 'light' : 'dark');
-  });
-
-  elements.menuToggle?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const nextState = !elements.mainNav?.classList.contains('active');
-    setMobileNavOpen(nextState);
-  });
-
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('.notification-wrapper')) {
-      closeNotificationDropdown();
-    }
-    if (!e.target.closest('#mainNav') && !e.target.closest('#menuToggle')) {
-      setMobileNavOpen(false);
-    }
-  });
-
-  elements.openInquiryDrawerBtn?.addEventListener('click', openInquiryDrawer);
-  elements.closeInquiryDrawerBtn?.addEventListener('click', closeInquiryDrawer);
-  elements.inquiryDrawerBackdrop?.addEventListener('click', closeInquiryDrawer);
-
-  elements.inquiryTypeTabs?.forEach((tab) => {
-    tab.addEventListener('click', () => {
-      elements.inquiryTypeTabs.forEach((btn) => btn.classList.remove('active'));
-      tab.classList.add('active');
-      currentDrawerType = tab.dataset.type || 'ALL';
-      renderDrawerInquiries();
+  function formatDate(isoStr) {
+    if (!isoStr) return "-";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return String(isoStr);
+    return d.toLocaleString("ko-KR", {
+      timeZone: "Asia/Seoul",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
     });
-  });
+  }
 
-  elements.contentCards?.forEach((card) => {
-    card.addEventListener('click', () => openContentDetailModal(card.dataset.contentKey));
-    card.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        openContentDetailModal(card.dataset.contentKey);
+  async function apiRequest(url, options = {}) {
+    const fetchOptions = {
+      credentials: "same-origin",
+      ...options,
+      headers: {
+        ...(options.headers || {})
       }
-    });
-  });
+    };
 
-  elements.closeContentDetailBtn?.addEventListener('click', closeContentDetailModal);
-  elements.contentDetailModalOverlay?.addEventListener('click', (e) => {
-    if (e.target === elements.contentDetailModalOverlay) closeContentDetailModal();
-  });
-
-  elements.notificationBellBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!elements.notificationDropdown) return;
-    const isHidden = elements.notificationDropdown.hidden;
-    elements.notificationDropdown.hidden = !isHidden;
-    elements.notificationBellBtn.setAttribute('aria-expanded', String(isHidden));
-    if (isHidden) {
-      fetchNotifications();
+    if (
+      fetchOptions.body &&
+      typeof fetchOptions.body === "object" &&
+      !(fetchOptions.body instanceof FormData)
+    ) {
+      fetchOptions.headers["Content-Type"] = "application/json";
+      fetchOptions.body = JSON.stringify(fetchOptions.body);
     }
-  });
 
-  elements.markAllReadBtn?.addEventListener('click', handleMarkAllNotificationsRead);
-  elements.enablePushBtn?.addEventListener('click', handleEnableBrowserPush);
-
-  elements.openAuthBtn?.addEventListener('click', () => openAuthModal('login'));
-  elements.closeAuthModalBtn?.addEventListener('click', closeAuthModal);
-  elements.authModalOverlay?.addEventListener('click', (e) => {
-    if (e.target === elements.authModalOverlay) closeAuthModal();
-  });
-
-  elements.authTabs.forEach((tab) => {
-    tab.addEventListener('click', () => {
-      switchAuthTab(tab.dataset.tab);
-    });
-  });
-
-  elements.sendCodeBtn?.addEventListener('click', handleSendVerificationCode);
-  elements.verifyCodeBtn?.addEventListener('click', handleVerifyEmailCode);
-  elements.verifyCodeInput?.addEventListener('input', (e) => {
-    e.target.value = e.target.value.replace(/[^0-9]/g, '');
-  });
-
-  elements.loginForm?.addEventListener('submit', handleLogin);
-  elements.registerForm?.addEventListener('submit', handleRegister);
-
-  elements.openProfileBtn?.addEventListener('click', openProfileSidebar);
-  elements.closeProfileBtn?.addEventListener('click', closeProfileSidebar);
-  elements.profileBackdrop?.addEventListener('click', closeProfileSidebar);
-
-  elements.toggleNicknameEditBtn?.addEventListener('click', () => {
-    if (!elements.nicknameEditBox || !elements.newNicknameInput) return;
-    const isHidden = elements.nicknameEditBox.hidden;
-    elements.nicknameEditBox.hidden = !isHidden;
-    if (!isHidden) return;
-    elements.newNicknameInput.value = window.currentUser?.nickname || '';
-    elements.newNicknameInput.focus();
-  });
-
-  elements.saveNicknameBtn?.addEventListener('click', handleNicknameUpdate);
-  elements.logoutBtn?.addEventListener('click', handleLogout);
-
-  elements.openMemberModalBtn?.addEventListener('click', openMemberModal);
-  elements.closeMemberModalBtn?.addEventListener('click', closeMemberModal);
-  elements.memberModalOverlay?.addEventListener('click', (e) => {
-    if (e.target === elements.memberModalOverlay) closeMemberModal();
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      setMobileNavOpen(false);
-      closeAuthModal();
-      closeProfileSidebar();
-      closeMemberModal();
-      closeInquiryDrawer();
-      closeContentDetailModal();
-      closeNotificationDropdown();
+    const res = await fetch(url, fetchOptions);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      throw new Error(data.error || `요청 처리 중 오류가 발생했습니다. (${res.status})`);
     }
-  });
-}
+    return data;
+  }
 
-function closeNotificationDropdown() {
-  if (!elements.notificationDropdown) return;
-  elements.notificationDropdown.hidden = true;
-  elements.notificationBellBtn?.setAttribute('aria-expanded', 'false');
-}
+  function setFormMessage(el, text, isError = false) {
+    if (!el) return;
+    el.textContent = text || "";
+    el.style.color = text ? (isError ? "#f87171" : "var(--accent)") : "";
+  }
 
-function openContentDetailModal(contentKey) {
-  const detail = CONTENT_DETAILS[contentKey];
-  if (!detail || !elements.contentDetailModalOverlay || !elements.contentDetailBody) return;
+  function openOverlay(overlayEl) {
+    if (!overlayEl) return;
+    overlayEl.classList.add("is-open", "active");
+    overlayEl.style.display = "flex";
+  }
 
-  if (elements.contentDetailCode) elements.contentDetailCode.textContent = detail.code;
-  if (elements.contentDetailTitle) elements.contentDetailTitle.textContent = detail.title;
-  if (elements.contentDetailSubtitle) elements.contentDetailSubtitle.textContent = detail.subtitle;
+  function closeOverlay(overlayEl) {
+    if (!overlayEl) return;
+    overlayEl.classList.remove("is-open", "active");
+    overlayEl.style.display = "none";
+  }
 
-  const bulletsHtml = detail.points.map((pt) => `<li>${escapeHtml(pt)}</li>`).join('');
-  elements.contentDetailBody.innerHTML = `
-    <p class="content-detail-summary">${escapeHtml(detail.summary)}</p>
-    <ul class="content-detail-list">${bulletsHtml}</ul>
-    <button type="button" id="detailCloseCtaBtn" class="submit-button" style="width:100%;">닫기</button>
-  `;
+  function notifyAuthChanged() {
+    window.dispatchEvent(new CustomEvent("seleria:auth-changed", { detail: { user: currentUser } }));
+  }
 
-  document.getElementById('detailCloseCtaBtn')?.addEventListener('click', closeContentDetailModal);
+  /* =========================
+     01. THEME & MOBILE MENU
+  ========================= */
+  function initThemeAndNav() {
+    const themeToggle = document.getElementById("themeToggle");
+    const savedTheme = localStorage.getItem("seleria_theme") || "dark";
+    document.body.setAttribute("data-theme", savedTheme);
 
-  elements.contentDetailModalOverlay.classList.add('active');
-}
-
-function closeContentDetailModal() {
-  elements.contentDetailModalOverlay?.classList.remove('active');
-}
-
-function openInquiryDrawer() {
-  closeProfileSidebar();
-  setMobileNavOpen(false);
-  document.body.classList.add('inquiry-drawer-open');
-  elements.inquiryDrawer?.setAttribute('aria-hidden', 'false');
-
-  if (!window.currentUser) {
-    if (elements.inquiryDrawerList) {
-      elements.inquiryDrawerList.innerHTML = `
-        <div class="empty-state">
-          문의목록을 확인하려면 먼저 로그인해 주세요.<br />
-          <button type="button" class="drawer-inline-login-btn" id="drawerLoginPromptBtn">로그인하기</button>
-        </div>
-      `;
-      document.getElementById('drawerLoginPromptBtn')?.addEventListener('click', () => {
-        closeInquiryDrawer();
-        openAuthModal('login');
+    if (themeToggle) {
+      themeToggle.textContent = savedTheme === "dark" ? "☼" : "☾";
+      themeToggle.addEventListener("click", () => {
+        const current = document.body.getAttribute("data-theme") === "light" ? "light" : "dark";
+        const next = current === "dark" ? "light" : "dark";
+        document.body.setAttribute("data-theme", next);
+        localStorage.setItem("seleria_theme", next);
+        themeToggle.textContent = next === "dark" ? "☼" : "☾";
       });
     }
-    return;
-  }
 
-  loadDrawerInquiries();
-}
-
-function closeInquiryDrawer() {
-  document.body.classList.remove('inquiry-drawer-open');
-  elements.inquiryDrawer?.setAttribute('aria-hidden', 'true');
-}
-
-async function loadDrawerInquiries() {
-  if (!window.currentUser || !elements.inquiryDrawerList) return;
-  elements.inquiryDrawerList.innerHTML = '<div class="empty-state">문의 목록을 불러오는 중...</div>';
-
-  try {
-    const data = await apiRequest('/inquiries', { method: 'GET' });
-    cachedInquiries = Array.isArray(data.inquiries) ? data.inquiries : [];
-    updateDrawerBadgeCount();
-    renderDrawerInquiries();
-  } catch (err) {
-    elements.inquiryDrawerList.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
-  }
-}
-
-function updateDrawerBadgeCount() {
-  if (!elements.inquiryDrawerCountBadge) return;
-  const count = cachedInquiries.length;
-  elements.inquiryDrawerCountBadge.hidden = count === 0;
-  elements.inquiryDrawerCountBadge.textContent = count > 99 ? '99+' : String(count);
-}
-
-function formatHandlerSuffix(item) {
-  if (item.primaryHandlerName) {
-    return ` &lt; 담당자 : ${escapeHtml(item.primaryHandlerName)} &gt;`;
-  }
-  return '';
-}
-
-function renderDrawerInquiries() {
-  if (!elements.inquiryDrawerList) return;
-
-  const filtered = cachedInquiries.filter((item) => {
-    if (currentDrawerType === 'ALL') return true;
-    return item.inquiryType === currentDrawerType;
-  });
-
-  if (filtered.length === 0) {
-    const label = INQUIRY_TYPE_LABELS[currentDrawerType] || '선택한 유형';
-    elements.inquiryDrawerList.innerHTML = `<div class="empty-state">표시할 ${escapeHtml(label)} 문의가 없습니다.</div>`;
-    return;
-  }
-
-  elements.inquiryDrawerList.innerHTML = filtered
-    .map((item) => {
-      const titleText = `[${escapeHtml(item.inquiryTypeLabel || INQUIRY_TYPE_LABELS[item.inquiryType] || item.inquiryType)}] - ${escapeHtml(item.authorGamertag)}님의 문의입니다.`;
-      const handlerSuffix = formatHandlerSuffix(item);
-      const statusLabel = INQUIRY_STATUS_LABELS[item.status] || item.status;
-
-      return `
-        <div role="button" tabindex="0" data-open-chat-id="${escapeHtml(item.id)}" class="drawer-inquiry-card" style="cursor:pointer;">
-          <div class="drawer-inquiry-meta">
-            <span class="drawer-type-tag">${escapeHtml(item.inquiryTypeLabel || item.inquiryType)}</span>
-            <span class="drawer-status-tag">${escapeHtml(statusLabel)}</span>
-          </div>
-          <div class="drawer-inquiry-title">${titleText}${handlerSuffix}</div>
-          <small class="drawer-inquiry-date">${formatDate(item.createdAt)}</small>
-        </div>
-      `;
-    })
-    .join('');
-
-  elements.inquiryDrawerList.querySelectorAll('[data-open-chat-id]').forEach((card) => {
-    card.addEventListener('click', () => {
-      const id = card.dataset.openChatId;
-      if (id && typeof window.openFloatingChatPopup === 'function') {
-        window.openFloatingChatPopup(id);
-      }
-    });
-  });
-}
-
-function startNotificationPolling() {
-  stopNotificationPolling();
-  if (!window.currentUser) return;
-  fetchNotifications();
-  notificationTimer = setInterval(fetchNotifications, NOTIFICATION_POLL_INTERVAL_MS);
-}
-
-function stopNotificationPolling() {
-  if (notificationTimer) {
-    clearInterval(notificationTimer);
-    notificationTimer = null;
-  }
-}
-
-async function fetchNotifications() {
-  if (!window.currentUser) return;
-  try {
-    const data = await apiRequest('/notifications', { method: 'GET' });
-    const unreadCount = Number(data.unreadCount || 0);
-    const items = Array.isArray(data.notifications) ? data.notifications : [];
-
-    if (elements.notificationBadge) {
-      elements.notificationBadge.hidden = unreadCount === 0;
-      elements.notificationBadge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
-    }
-
-    if (!elements.notificationList) return;
-    if (items.length === 0) {
-      elements.notificationList.innerHTML = '<div class="notification-empty">새로운 알림이 없습니다.</div>';
-      return;
-    }
-
-    elements.notificationList.innerHTML = items
-      .map((n) => `
-        <div class="notification-item ${n.isRead ? 'is-read' : 'is-unread'}" data-id="${escapeHtml(n.id)}" data-inquiry-id="${escapeHtml(n.inquiryId || '')}" data-category="${escapeHtml(n.category || '')}">
-          <strong>${escapeHtml(n.title)}</strong>
-          <p>${escapeHtml(n.body)}</p>
-          <small>${formatDate(n.createdAt)}</small>
-        </div>
-      `)
-      .join('');
-
-    elements.notificationList.querySelectorAll('.notification-item').forEach((el) => {
-      el.addEventListener('click', async () => {
-        const notifId = el.dataset.id;
-        const inquiryId = el.dataset.inquiryId;
-        const category = el.dataset.category;
-        closeNotificationDropdown();
-        try {
-          await apiRequest('/notifications/read', {
-            method: 'POST',
-            body: JSON.stringify({ id: notifId })
-          });
-          await fetchNotifications();
-        } catch {}
-        if (inquiryId && typeof window.openFloatingChatPopup === 'function') {
-          window.openFloatingChatPopup(inquiryId);
-        } else if (category === 'NEW_NOTICE' && typeof window.switchSpaView === 'function') {
-          window.switchSpaView('notices', true);
-        } else if (category === 'NEW_EVENT' && typeof window.switchSpaView === 'function') {
-          window.switchSpaView('events', true);
-        } else if (typeof window.switchSpaView === 'function') {
-          window.switchSpaView('support', true);
-        }
+    const menuToggle = document.getElementById("menuToggle");
+    const mainNav = document.getElementById("mainNav");
+    if (menuToggle && mainNav) {
+      menuToggle.addEventListener("click", () => {
+        const isOpen = mainNav.classList.toggle("open");
+        menuToggle.setAttribute("aria-expanded", String(isOpen));
       });
-    });
-  } catch {}
-}
-
-async function handleMarkAllNotificationsRead() {
-  if (!window.currentUser) return;
-  try {
-    await apiRequest('/notifications/read', {
-      method: 'POST',
-      body: JSON.stringify({ all: true })
-    });
-    await fetchNotifications();
-  } catch (err) {
-    alert(err.message);
-  }
-}
-
-async function handleEnableBrowserPush() {
-  if (!window.currentUser) return;
-  if (!('Notification' in window)) {
-    alert('이 브라우저는 알림 기능을 지원하지 않습니다.');
-    return;
-  }
-
-  try {
-    const permission = await Notification.requestPermission();
-    if (permission !== 'granted') {
-      alert('브라우저 알림 권한이 허용되지 않았습니다.');
-      return;
-    }
-
-    const endpoint = `browser-push://${window.currentUser.id}/${Date.now()}`;
-    await apiRequest('/push/subscribe', {
-      method: 'POST',
-      body: JSON.stringify({
-        subscription: { endpoint, permission, userAgent: navigator.userAgent }
-      })
-    });
-
-    alert('브라우저 알림 설정이 저장되었습니다.');
-  } catch (err) {
-    alert(err.message || '브라우저 푸시 설정 중 오류가 발생했습니다.');
-  }
-}
-
-function openAuthModal(defaultTab = 'login') {
-  setMobileNavOpen(false);
-  resetRegisterVerification();
-  switchAuthTab(defaultTab);
-  elements.authModalOverlay?.classList.add('active');
-}
-
-function closeAuthModal() {
-  elements.authModalOverlay?.classList.remove('active');
-  setMessage(elements.loginMessage, '');
-  setMessage(elements.registerMessage, '');
-}
-
-function switchAuthTab(tabName) {
-  elements.authTabs.forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tab === tabName);
-  });
-
-  const isLogin = tabName === 'login';
-  if (elements.loginForm) elements.loginForm.hidden = !isLogin;
-  if (elements.registerForm) elements.registerForm.hidden = isLogin;
-
-  if (elements.authModalTitle) elements.authModalTitle.textContent = isLogin ? 'LOGIN' : 'REGISTER';
-  if (elements.authModalDesc) {
-    elements.authModalDesc.textContent = isLogin
-      ? '셀레리아팜 계정으로 로그인하세요.'
-      : '이메일 인증 후 새로운 계정을 생성하세요.';
-  }
-
-  setMessage(elements.loginMessage, '');
-  setMessage(elements.registerMessage, '');
-}
-
-function resetRegisterVerification() {
-  isEmailVerified = false;
-  if (!elements.registerForm) return;
-
-  elements.registerForm.reset();
-  if (elements.regEmail) elements.regEmail.readOnly = false;
-  if (elements.sendCodeBtn) {
-    elements.sendCodeBtn.disabled = false;
-    elements.sendCodeBtn.textContent = '인증받기';
-  }
-  if (elements.verifyCodeBox) elements.verifyCodeBox.style.display = 'none';
-  if (elements.verifyCodeInput) elements.verifyCodeInput.readOnly = false;
-  if (elements.verifyCodeBtn) {
-    elements.verifyCodeBtn.disabled = false;
-    elements.verifyCodeBtn.textContent = '인증완료';
-  }
-
-  setMessage(elements.emailVerifyMessage, '');
-
-  if (elements.regUsername) elements.regUsername.disabled = true;
-  if (elements.regNickname) elements.regNickname.disabled = true;
-  if (elements.regPassword) elements.regPassword.disabled = true;
-  if (elements.regPasswordConfirm) elements.regPasswordConfirm.disabled = true;
-  if (elements.registerSubmitBtn) {
-    elements.registerSubmitBtn.disabled = true;
-    elements.registerSubmitBtn.textContent = '이메일 인증 후 가입 가능';
-  }
-}
-
-async function handleSendVerificationCode() {
-  const email = elements.regEmail?.value.trim() || '';
-  if (!email || !email.includes('@')) {
-    setMessage(elements.emailVerifyMessage, '올바른 이메일 주소를 입력해 주세요.');
-    elements.regEmail?.focus();
-    return;
-  }
-
-  if (elements.sendCodeBtn) {
-    elements.sendCodeBtn.disabled = true;
-    elements.sendCodeBtn.textContent = '발송 중...';
-  }
-  setMessage(elements.emailVerifyMessage, '');
-
-  try {
-    const data = await apiRequest('/send-code', {
-      method: 'POST',
-      body: JSON.stringify({ email })
-    });
-
-    setMessage(elements.emailVerifyMessage, data.message || '인증번호를 보냈습니다.', 'success');
-    if (elements.verifyCodeBox) elements.verifyCodeBox.style.display = 'flex';
-    if (elements.verifyCodeInput) {
-      elements.verifyCodeInput.value = '';
-      elements.verifyCodeInput.focus();
-    }
-    if (elements.sendCodeBtn) {
-      elements.sendCodeBtn.textContent = '재발송';
-      elements.sendCodeBtn.disabled = false;
-    }
-  } catch (err) {
-    setMessage(elements.emailVerifyMessage, err.message);
-    if (elements.sendCodeBtn) {
-      elements.sendCodeBtn.textContent = '인증받기';
-      elements.sendCodeBtn.disabled = false;
     }
   }
-}
 
-async function handleVerifyEmailCode() {
-  const email = elements.regEmail?.value.trim() || '';
-  const code = elements.verifyCodeInput?.value.trim() || '';
-
-  if (!/^\d{6}$/.test(code)) {
-    setMessage(elements.emailVerifyMessage, '인증번호 6자리 숫자를 입력해 주세요.');
-    elements.verifyCodeInput?.focus();
-    return;
+  /* =========================
+     02. SESSION & PROFILE UI
+  ========================= */
+  function isGM(user) {
+    if (!user) return false;
+    return Boolean(user.isMasterGM || String(user.role || "").toUpperCase() === "GM");
   }
 
-  if (elements.verifyCodeBtn) {
-    elements.verifyCodeBtn.disabled = true;
-    elements.verifyCodeBtn.textContent = '확인 중...';
+  function isStaff(user) {
+    if (!user) return false;
+    const role = String(user.role || "").toUpperCase();
+    return isGM(user) || role === "MANAGER";
   }
 
-  try {
-    const data = await apiRequest('/verify-code', {
-      method: 'POST',
-      body: JSON.stringify({ email, code })
-    });
+  function canAccessGuide(user) {
+    if (!user) return false;
+    const role = String(user.role || "").toUpperCase();
+    return isGM(user) || role === "MANAGER" || role === "GUIDE";
+  }
 
-    isEmailVerified = true;
-    setMessage(elements.emailVerifyMessage, data.message || '인증이 완료되었습니다.', 'success');
-
-    if (elements.regEmail) elements.regEmail.readOnly = true;
-    if (elements.sendCodeBtn) elements.sendCodeBtn.disabled = true;
-    if (elements.verifyCodeInput) elements.verifyCodeInput.readOnly = true;
-    if (elements.verifyCodeBtn) elements.verifyCodeBtn.textContent = '완료됨';
-
-    if (elements.regUsername) elements.regUsername.disabled = false;
-    if (elements.regNickname) elements.regNickname.disabled = false;
-    if (elements.regPassword) elements.regPassword.disabled = false;
-    if (elements.regPasswordConfirm) elements.regPasswordConfirm.disabled = false;
-    if (elements.registerSubmitBtn) {
-      elements.registerSubmitBtn.disabled = false;
-      elements.registerSubmitBtn.textContent = 'REGISTER';
-    }
-
-    elements.regUsername?.focus();
-  } catch (err) {
-    setMessage(elements.emailVerifyMessage, err.message);
-    if (elements.verifyCodeBtn) {
-      elements.verifyCodeBtn.disabled = false;
-      elements.verifyCodeBtn.textContent = '인증완료';
+  function stopNotificationPolling() {
+    if (notificationTimer) {
+      clearInterval(notificationTimer);
+      notificationTimer = null;
     }
   }
-}
 
-async function handleLogin(e) {
-  e.preventDefault();
-  const username = document.getElementById('loginUsername')?.value.trim() || '';
-  const password = document.getElementById('loginPassword')?.value || '';
+  function updateUIForUser(user) {
+    currentUser = user || null;
 
-  if (!username || !password) {
-    setMessage(elements.loginMessage, '게이머태그(아이디)와 비밀번호를 모두 입력해 주세요.');
-    return;
-  }
+    const openAuthBtn = document.getElementById("openAuthBtn");
+    const openProfileBtn = document.getElementById("openProfileBtn");
+    const notificationWrapper = document.getElementById("notificationWrapper");
 
-  if (elements.loginSubmitBtn) elements.loginSubmitBtn.disabled = true;
-  setMessage(elements.loginMessage, '로그인 확인 중...', 'info');
+    const navGuideMenu = document.getElementById("navGuideMenu");
+    const navAdminMenu = document.getElementById("navAdminMenu");
 
-  try {
-    await apiRequest('/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password })
-    });
+    const staffQuickMenuSection = document.getElementById("staffQuickMenuSection");
+    const openArchiveLinkBtn = document.getElementById("openArchiveLinkBtn");
+    const openStatsLinkBtn = document.getElementById("openStatsLinkBtn");
+    const adminMenuSection = document.getElementById("adminMenuSection");
 
-    await restoreSession();
-    elements.loginForm?.reset();
-    closeAuthModal();
-  } catch (err) {
-    setMessage(elements.loginMessage, err.message);
-  } finally {
-    if (elements.loginSubmitBtn) elements.loginSubmitBtn.disabled = false;
-  }
-}
+    if (currentUser) {
+      if (openAuthBtn) openAuthBtn.hidden = true;
+      if (openProfileBtn) {
+        openProfileBtn.hidden = false;
+        openProfileBtn.textContent = currentUser.nickname || "MY PAGE";
+      }
+      if (notificationWrapper) notificationWrapper.hidden = false;
 
-async function handleRegister(e) {
-  e.preventDefault();
+      if (navGuideMenu) navGuideMenu.hidden = !canAccessGuide(currentUser);
+      if (navAdminMenu) navAdminMenu.hidden = !isGM(currentUser);
 
-  if (!isEmailVerified) {
-    setMessage(elements.registerMessage, '먼저 이메일 인증을 완료해 주세요.');
-    return;
-  }
+      if (staffQuickMenuSection) staffQuickMenuSection.hidden = !isStaff(currentUser);
+      if (openArchiveLinkBtn) openArchiveLinkBtn.hidden = !isGM(currentUser);
+      if (openStatsLinkBtn) openStatsLinkBtn.hidden = !(isGM(currentUser) || currentUser.canViewStats);
+      if (adminMenuSection) adminMenuSection.hidden = !Boolean(currentUser.canManageRoles || isGM(currentUser));
 
-  const email = elements.regEmail?.value.trim() || '';
-  const username = elements.regUsername?.value.trim() || '';
-  const nickname = elements.regNickname?.value.trim() || '';
-  const password = elements.regPassword?.value || '';
-  const passwordConfirm = elements.regPasswordConfirm?.value || '';
+      const pNick = document.getElementById("profileNickname");
+      const pRole = document.getElementById("profileRoleBadge");
+      const pUser = document.getElementById("profileUsername");
+      const pNickText = document.getElementById("profileNicknameText");
+      const pCreated = document.getElementById("profileCreatedAt");
 
-  if (password !== passwordConfirm) {
-    setMessage(elements.registerMessage, '비밀번호가 일치하지 않습니다.');
-    return;
-  }
+      if (pNick) pNick.textContent = currentUser.nickname || "모험가";
+      if (pRole) pRole.textContent = currentUser.roleName || currentUser.role || "USER";
+      if (pUser) pUser.textContent = currentUser.username || "-";
+      if (pNickText) pNickText.textContent = currentUser.nickname || "-";
+      if (pCreated) pCreated.textContent = formatDate(currentUser.createdAt);
 
-  if (password.length < 8) {
-    setMessage(elements.registerMessage, '비밀번호는 8자 이상이어야 합니다.');
-    return;
-  }
-
-  if (elements.registerSubmitBtn) elements.registerSubmitBtn.disabled = true;
-  setMessage(elements.registerMessage, '회원가입 처리 중...', 'info');
-
-  try {
-    await apiRequest('/register', {
-      method: 'POST',
-      body: JSON.stringify({ email, username, nickname, password, passwordConfirm })
-    });
-
-    resetRegisterVerification();
-    switchAuthTab('login');
-    const loginUserInput = document.getElementById('loginUsername');
-    if (loginUserInput) loginUserInput.value = username;
-    setMessage(elements.loginMessage, '회원가입이 완료되었습니다. 로그인해 주세요.', 'success');
-  } catch (err) {
-    setMessage(elements.registerMessage, err.message);
-    if (elements.registerSubmitBtn) elements.registerSubmitBtn.disabled = false;
-  }
-}
-
-async function restoreSession() {
-  try {
-    const data = await apiRequest('/me', { method: 'GET' });
-    window.currentUser = data.loggedIn ? data.user : null;
-  } catch {
-    window.currentUser = null;
-  }
-
-  updateAuthUI();
-
-  if (window.currentUser) {
-    startNotificationPolling();
-    loadDrawerInquiries();
-  } else {
-    stopNotificationPolling();
-    cachedInquiries = [];
-    updateDrawerBadgeCount();
-  }
-}
-
-async function handleLogout() {
-  try {
-    await apiRequest('/logout', { method: 'POST' });
-  } catch {}
-  window.currentUser = null;
-  stopNotificationPolling();
-  closeNotificationDropdown();
-  closeProfileSidebar();
-  updateAuthUI();
-  if (elements.inquiryDrawerList) {
-    elements.inquiryDrawerList.innerHTML = '<div class="empty-state">로그인 후 접근 가능한 문의 목록을 확인할 수 있습니다.</div>';
-  }
-  cachedInquiries = [];
-  updateDrawerBadgeCount();
-}
-
-window.updateAuthUI = function updateAuthUI() {
-  const user = window.currentUser;
-  const isLoggedIn = Boolean(user);
-  const navGuideMenu = document.getElementById('navGuideMenu');
-  const navAdminMenu = document.getElementById('navAdminMenu');
-
-  if (elements.openAuthBtn) elements.openAuthBtn.hidden = isLoggedIn;
-  if (elements.openProfileBtn) elements.openProfileBtn.hidden = !isLoggedIn;
-  if (elements.notificationWrapper) elements.notificationWrapper.hidden = !isLoggedIn;
-
-  if (!isLoggedIn) {
-    if (navGuideMenu) navGuideMenu.hidden = true;
-    if (navAdminMenu) navAdminMenu.hidden = true;
-    if (elements.adminMenuSection) elements.adminMenuSection.hidden = true;
-    if (elements.staffQuickMenuSection) elements.staffQuickMenuSection.hidden = true;
-    if (elements.openArchiveLinkBtn) elements.openArchiveLinkBtn.hidden = true;
-    if (elements.openStatsLinkBtn) elements.openStatsLinkBtn.hidden = true;
-    return;
-  }
-
-  const displayNick = user.nickname || user.username;
-  const role = String(user.role || 'USER').toUpperCase();
-  const isGMOrMaster = role === 'GM' || Boolean(user.isMasterGM);
-
-  if (navGuideMenu) {
-    navGuideMenu.hidden = !(role === 'GUIDE' || role === 'MANAGER' || isGMOrMaster);
-  }
-  if (navAdminMenu) {
-    navAdminMenu.hidden = !isGMOrMaster;
-  }
-
-  if (elements.profileNickname) elements.profileNickname.textContent = displayNick;
-  if (elements.profileRoleBadge) elements.profileRoleBadge.textContent = user.roleName || role;
-  if (elements.profileUsername) elements.profileUsername.textContent = user.username || '-';
-  if (elements.profileNicknameText) elements.profileNicknameText.textContent = displayNick;
-  if (elements.profileCreatedAt) elements.profileCreatedAt.textContent = formatDate(user.createdAt || user.created_at);
-
-  if (elements.staffQuickMenuSection) elements.staffQuickMenuSection.hidden = !isGMOrMaster;
-  if (elements.openArchiveLinkBtn) elements.openArchiveLinkBtn.hidden = !user.canViewArchive;
-  if (elements.openStatsLinkBtn) elements.openStatsLinkBtn.hidden = !user.canViewStats;
-  if (elements.adminMenuSection) elements.adminMenuSection.hidden = !user.canManageRoles;
-};
-
-function openProfileSidebar() {
-  if (!window.currentUser) return;
-  closeInquiryDrawer();
-  setMobileNavOpen(false);
-  if (elements.nicknameEditBox) elements.nicknameEditBox.hidden = true;
-  document.body.classList.add('profile-panel-open');
-  elements.profileSidebar?.setAttribute('aria-hidden', 'false');
-}
-
-function closeProfileSidebar() {
-  document.body.classList.remove('profile-panel-open');
-  elements.profileSidebar?.setAttribute('aria-hidden', 'true');
-  if (elements.nicknameEditBox) elements.nicknameEditBox.hidden = true;
-}
-
-async function handleNicknameUpdate() {
-  const newNickname = elements.newNicknameInput?.value.trim() || '';
-  if (!newNickname) {
-    alert('변경할 닉네임을 입력해 주세요.');
-    return;
-  }
-
-  if (elements.saveNicknameBtn) elements.saveNicknameBtn.disabled = true;
-  try {
-    const data = await apiRequest('/profile/nickname', {
-      method: 'POST',
-      body: JSON.stringify({ nickname: newNickname })
-    });
-    if (window.currentUser) {
-      window.currentUser.nickname = data.user?.nickname || newNickname;
+      loadNotifications();
+      startNotificationPolling();
+    } else {
+      stopNotificationPolling();
+      if (openAuthBtn) openAuthBtn.hidden = false;
+      if (openProfileBtn) openProfileBtn.hidden = true;
+      if (notificationWrapper) notificationWrapper.hidden = true;
+      if (navGuideMenu) navGuideMenu.hidden = true;
+      if (navAdminMenu) navAdminMenu.hidden = true;
+      if (staffQuickMenuSection) staffQuickMenuSection.hidden = true;
+      if (adminMenuSection) adminMenuSection.hidden = true;
     }
-    window.updateAuthUI();
-    if (elements.nicknameEditBox) elements.nicknameEditBox.hidden = true;
-    alert('닉네임이 성공적으로 변경되었습니다.');
-  } catch (err) {
-    alert(err.message);
-  } finally {
-    if (elements.saveNicknameBtn) elements.saveNicknameBtn.disabled = false;
-  }
-}
 
-async function openMemberModal() {
-  closeProfileSidebar();
-  elements.memberModalOverlay?.classList.add('active');
-  if (elements.memberListContainer) elements.memberListContainer.innerHTML = '';
-  setMessage(elements.memberModalMessage, '회원 목록을 불러오는 중...', 'info');
-
-  try {
-    const data = await apiRequest('/admin/members', { method: 'GET' });
-    const members = Array.isArray(data.members) ? data.members : [];
-    setMessage(elements.memberModalMessage, '');
-    renderMemberList(members);
-  } catch (err) {
-    setMessage(elements.memberModalMessage, err.message);
-  }
-}
-
-function closeMemberModal() {
-  elements.memberModalOverlay?.classList.remove('active');
-}
-
-function renderMemberList(users) {
-  if (!elements.memberListContainer) return;
-  if (!Array.isArray(users) || users.length === 0) {
-    elements.memberListContainer.innerHTML = '<div class="empty-state">등록된 회원이 없습니다.</div>';
-    return;
+    notifyAuthChanged();
   }
 
-  const isMaster = Boolean(window.currentUser?.isMasterGM) || String(window.currentUser?.username || '').toLowerCase() === 'hwarin1824';
+  async function checkSession() {
+    try {
+      const data = await apiRequest("/api/me");
+      updateUIForUser(data.loggedIn ? data.user : null);
+    } catch {
+      updateUIForUser(null);
+    }
+  }
 
-  elements.memberListContainer.innerHTML = users
-    .map((user) => {
-      const currentRole = String(user.role || 'USER').toUpperCase();
-      const deleteBtnHtml = (isMaster && !user.isMasterGM)
-        ? `<button type="button" class="delete-member-btn" style="border-color:var(--danger);color:var(--danger);">삭제</button>`
-        : '';
+  /* =========================
+     03. AUTH MODAL (LOGIN / REGISTER / FORGOT PW)
+  ========================= */
+  function initAuthModal() {
+    const authOverlay = document.getElementById("authModalOverlay");
+    const openAuthBtn = document.getElementById("openAuthBtn");
+    const closeAuthBtn = document.getElementById("closeAuthModalBtn");
+    const tabs = document.querySelectorAll(".auth-tabs button");
 
-      return `
-        <div class="member-card" data-user-id="${escapeHtml(String(user.id))}" data-user-name="${escapeHtml(user.nickname || user.username)}">
-          <div class="member-card-info">
-            <strong>${escapeHtml(user.nickname || user.username)}</strong>
-            <p>게이머태그: ${escapeHtml(user.username)}</p>
-            <small>가입일: ${formatDate(user.createdAt || user.created_at)}</small>
-          </div>
-          <div class="member-role-area">
-            <select aria-label="회원 등급 선택" ${user.isMasterGM ? 'disabled' : ''}>
-              <option value="USER" ${currentRole === 'USER' ? 'selected' : ''}>USER</option>
-              <option value="GUIDE" ${currentRole === 'GUIDE' ? 'selected' : ''}>GUIDE</option>
-              <option value="MANAGER" ${currentRole === 'MANAGER' ? 'selected' : ''}>MANAGER</option>
-              <option value="GM" ${currentRole === 'GM' ? 'selected' : ''}>GM</option>
-            </select>
-            <button type="button" class="save-role-btn" ${user.isMasterGM ? 'disabled' : ''}>저장</button>
-            ${deleteBtnHtml}
-          </div>
-        </div>
-      `;
-    })
-    .join('');
+    const loginForm = document.getElementById("loginForm");
+    const registerForm = document.getElementById("registerForm");
+    const forgotForm = document.getElementById("forgotPwForm");
 
-  elements.memberListContainer.querySelectorAll('.save-role-btn').forEach((btn) => {
-    btn.addEventListener('click', async (e) => {
-      const card = e.target.closest('.member-card');
-      const userId = card?.dataset.userId;
-      const newRole = card?.querySelector('select')?.value;
-      if (!userId || !newRole) return;
+    const modalTitle = document.getElementById("authModalTitle");
+    const modalDesc = document.getElementById("authModalDesc");
 
-      btn.disabled = true;
+    const loginMsg = document.getElementById("loginMessage");
+    const registerMsg = document.getElementById("registerMessage");
+    const emailVerifyMsg = document.getElementById("emailVerifyMessage");
+    const resetPwMsg = document.getElementById("resetPwMessage");
+
+    const sendCodeBtn = document.getElementById("sendCodeBtn");
+    const verifyCodeBox = document.getElementById("verifyCodeBox");
+    const verifyCodeBtn = document.getElementById("verifyCodeBtn");
+    const registerSubmitBtn = document.getElementById("registerSubmitBtn");
+
+    const openForgotBtn = document.getElementById("openForgotPwBtn");
+    const backToLoginBtn = document.getElementById("backToLoginBtn");
+    const sendResetCodeBtn = document.getElementById("sendResetCodeBtn");
+
+    function setRegisterFieldsEnabled(enabled) {
+      ["regUsername", "regNickname", "regPassword", "regPasswordConfirm"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = !enabled;
+      });
+      if (registerSubmitBtn) {
+        registerSubmitBtn.disabled = !enabled;
+        registerSubmitBtn.textContent = enabled ? "REGISTER" : "이메일 인증 후 가입 가능";
+      }
+    }
+
+    function switchAuthTab(tabName) {
+      tabs.forEach((btn) => btn.classList.toggle("active", btn.getAttribute("data-tab") === tabName));
+      if (forgotForm) forgotForm.hidden = true;
+      setFormMessage(loginMsg, "");
+      setFormMessage(registerMsg, "");
+      setFormMessage(resetPwMsg, "");
+
+      if (tabName === "register") {
+        if (loginForm) loginForm.hidden = true;
+        if (registerForm) registerForm.hidden = false;
+        if (modalTitle) modalTitle.textContent = "REGISTER";
+        if (modalDesc) modalDesc.textContent = "이메일 인증 후 셀레리아팜 계정을 생성하세요.";
+      } else {
+        if (registerForm) registerForm.hidden = true;
+        if (loginForm) loginForm.hidden = false;
+        if (modalTitle) modalTitle.textContent = "LOGIN";
+        if (modalDesc) modalDesc.textContent = "셀레리아팜 계정으로 로그인하세요.";
+      }
+    }
+
+    function showForgotPasswordForm() {
+      tabs.forEach((btn) => btn.classList.remove("active"));
+      if (loginForm) loginForm.hidden = true;
+      if (registerForm) registerForm.hidden = true;
+      if (forgotForm) forgotForm.hidden = false;
+      if (modalTitle) modalTitle.textContent = "RESET PASSWORD";
+      if (modalDesc) modalDesc.textContent = "가입한 이메일로 인증번호를 받아 새 비밀번호를 설정하세요.";
+      setFormMessage(resetPwMsg, "");
+    }
+
+    openAuthBtn?.addEventListener("click", () => {
+      switchAuthTab("login");
+      openOverlay(authOverlay);
+    });
+
+    closeAuthBtn?.addEventListener("click", () => closeOverlay(authOverlay));
+    authOverlay?.addEventListener("click", (e) => {
+      if (e.target === authOverlay) closeOverlay(authOverlay);
+    });
+
+    tabs.forEach((btn) => {
+      btn.addEventListener("click", () => switchAuthTab(btn.getAttribute("data-tab")));
+    });
+
+    openForgotBtn?.addEventListener("click", showForgotPasswordForm);
+    backToLoginBtn?.addEventListener("click", () => switchAuthTab("login"));
+
+    // 로그인
+    loginForm?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const username = String(document.getElementById("loginUsername")?.value || "").trim();
+      const password = String(document.getElementById("loginPassword")?.value || "");
+
       try {
-        await apiRequest('/admin/members/role', {
-          method: 'POST',
-          body: JSON.stringify({ userId, role: newRole })
+        setFormMessage(loginMsg, "로그인 중...");
+        const data = await apiRequest("/api/login", {
+          method: "POST",
+          body: { username, password }
         });
-        setMessage(elements.memberModalMessage, '회원 권한이 변경되었습니다.', 'success');
+        setFormMessage(loginMsg, "");
+        loginForm.reset();
+        closeOverlay(authOverlay);
+        updateUIForUser(data.user);
       } catch (err) {
-        setMessage(elements.memberModalMessage, err.message);
-      } finally {
-        btn.disabled = false;
+        setFormMessage(loginMsg, err.message, true);
       }
     });
-  });
 
-  elements.memberListContainer.querySelectorAll('.delete-member-btn').forEach((btn) => {
-    btn.addEventListener('click', async (e) => {
-      const card = e.target.closest('.member-card');
-      const userId = card?.dataset.userId;
-      const userName = card?.dataset.userName;
-      if (!userId) return;
+    // 회원가입 이메일 인증코드 발송
+    sendCodeBtn?.addEventListener("click", async () => {
+      const email = String(document.getElementById("regEmail")?.value || "").trim();
+      if (!email) {
+        setFormMessage(emailVerifyMsg, "이메일을 입력해 주세요.", true);
+        return;
+      }
+      try {
+        setFormMessage(emailVerifyMsg, "인증번호 발송 중...");
+        const data = await apiRequest("/api/send-verification-code", {
+          method: "POST",
+          body: { email }
+        });
+        emailVerified = false;
+        setRegisterFieldsEnabled(false);
+        if (verifyCodeBox) verifyCodeBox.style.display = "flex";
+        setFormMessage(emailVerifyMsg, data.message || "인증번호가 발송되었습니다.");
+      } catch (err) {
+        setFormMessage(emailVerifyMsg, err.message, true);
+      }
+    });
 
-      if (!confirm(`정말로 [${userName}] 회원의 계정을 영구 삭제하시겠습니까?\n삭제 후에는 복구할 수 없습니다.`)) {
+    // 회원가입 인증코드 확인
+    verifyCodeBtn?.addEventListener("click", async () => {
+      const email = String(document.getElementById("regEmail")?.value || "").trim();
+      const code = String(document.getElementById("verifyCodeInput")?.value || "").trim();
+      if (!code) {
+        setFormMessage(emailVerifyMsg, "인증번호 6자리를 입력해 주세요.", true);
+        return;
+      }
+      try {
+        const data = await apiRequest("/api/verify-email-code", {
+          method: "POST",
+          body: { email, code }
+        });
+        emailVerified = true;
+        setRegisterFieldsEnabled(true);
+        setFormMessage(emailVerifyMsg, data.message || "이메일 인증이 완료되었습니다.");
+      } catch (err) {
+        emailVerified = false;
+        setRegisterFieldsEnabled(false);
+        setFormMessage(emailVerifyMsg, err.message, true);
+      }
+    });
+
+    // 회원가입 제출
+    registerForm?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!emailVerified) {
+        setFormMessage(registerMsg, "먼저 이메일 인증을 완료해 주세요.", true);
         return;
       }
 
-      btn.disabled = true;
+      const email = String(document.getElementById("regEmail")?.value || "").trim();
+      const username = String(document.getElementById("regUsername")?.value || "").trim();
+      const nickname = String(document.getElementById("regNickname")?.value || "").trim();
+      const password = String(document.getElementById("regPassword")?.value || "");
+      const passwordConfirm = String(document.getElementById("regPasswordConfirm")?.value || "");
+
+      if (password !== passwordConfirm) {
+        setFormMessage(registerMsg, "비밀번호 확인이 일치하지 않습니다.", true);
+        return;
+      }
+
       try {
-        const res = await apiRequest(`/admin/members/${encodeURIComponent(userId)}`, {
-          method: 'DELETE'
+        setFormMessage(registerMsg, "가입 처리 중...");
+        const data = await apiRequest("/api/register", {
+          method: "POST",
+          body: { email, username, nickname, password }
         });
-        card.remove();
-        setMessage(elements.memberModalMessage, res.message || '회원 정보가 삭제되었습니다.', 'success');
+        setFormMessage(registerMsg, "");
+        registerForm.reset();
+        emailVerified = false;
+        setRegisterFieldsEnabled(false);
+        if (verifyCodeBox) verifyCodeBox.style.display = "none";
+        setFormMessage(emailVerifyMsg, "");
+        closeOverlay(authOverlay);
+        updateUIForUser(data.user);
       } catch (err) {
-        setMessage(elements.memberModalMessage, err.message);
-        btn.disabled = false;
+        setFormMessage(registerMsg, err.message, true);
       }
     });
-  });
-}
 
-function setMessage(el, text, type = 'error') {
-  if (!el) return;
-  el.textContent = text;
-  el.dataset.type = type;
-}
-
-function formatDate(value) {
-  if (!value) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit' });
-}
-
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-/* =========================
-   10. FLOATING CHAT POPUP
-========================= */
-let activeFloatingInquiryId = null;
-let floatingChatTimer = null;
-let floatingChatAttachUrls = [];
-
-window.openFloatingChatPopup = async function (inquiryId) {
-  if (!window.currentUser) {
-    openAuthModal('login');
-    return;
-  }
-
-  closeInquiryDrawer();
-  activeFloatingInquiryId = inquiryId;
-  floatingChatAttachUrls = [];
-
-  let popup = document.getElementById('floatingChatPopup');
-  if (!popup) {
-    popup = document.createElement('div');
-    popup.id = 'floatingChatPopup';
-    popup.className = 'floating-chat-popup';
-    document.body.appendChild(popup);
-  }
-
-  popup.hidden = false;
-  popup.innerHTML = `
-    <div class="chat-popup-header">
-      <div class="chat-popup-title-wrap">
-        <span class="chat-popup-badge">실시간 1:1 상담</span>
-        <span class="chat-popup-title">불러오는 중...</span>
-      </div>
-      <button type="button" class="chat-popup-close" id="fpCloseInitBtn" aria-label="채팅창 닫기">×</button>
-    </div>
-    <div class="chat-popup-messages"><div class="empty-state">대화 내역을 불러오는 중...</div></div>
-  `;
-  document.getElementById('fpCloseInitBtn')?.addEventListener('click', window.closeFloatingChatPopup);
-
-  await refreshFloatingChatPopup(true);
-
-  if (floatingChatTimer) clearInterval(floatingChatTimer);
-  floatingChatTimer = setInterval(() => {
-    if (activeFloatingInquiryId && !popup.hidden) {
-      refreshFloatingChatPopup(false);
-    }
-  }, 5000);
-};
-
-window.closeFloatingChatPopup = function () {
-  activeFloatingInquiryId = null;
-  if (floatingChatTimer) {
-    clearInterval(floatingChatTimer);
-    floatingChatTimer = null;
-  }
-  const popup = document.getElementById('floatingChatPopup');
-  if (popup) popup.remove();
-};
-
-async function refreshFloatingChatPopup(initialRender = false) {
-  const popup = document.getElementById('floatingChatPopup');
-  if (!popup || !activeFloatingInquiryId || !window.currentUser) return;
-
-  try {
-    const [dRes, mRes] = await Promise.all([
-      apiRequest(`/inquiries/${encodeURIComponent(activeFloatingInquiryId)}`, { method: 'GET' }),
-      apiRequest(`/inquiries/${encodeURIComponent(activeFloatingInquiryId)}/messages`, { method: 'GET' })
-    ]);
-
-    const item = dRes.inquiry;
-    const msgs = Array.isArray(mRes.messages) ? mRes.messages : [];
-    const role = String(window.currentUser?.role || '').toUpperCase();
-    const isMaster = Boolean(window.currentUser?.isMasterGM) || String(window.currentUser?.username || '').toLowerCase() === 'hwarin1824';
-    const isGM = role === 'GM' || isMaster;
-    const isStaff = role === 'MANAGER' || isGM;
-
-    if (initialRender) {
-      let staffControls = '';
-      if (isStaff) {
-        if (!item.primaryHandlerId) {
-          staffControls += `<button type="button" id="fpClaimBtn">담당하기</button>`;
-        } else {
-          staffControls += `<span style="font-size:0.72rem;color:var(--accent);padding:4px 6px;">담당자: ${escapeHtml(item.primaryHandlerName)}</span>`;
-        }
-        if (role === 'MANAGER' && item.primaryHandlerId === window.currentUser.id) {
-          staffControls += `<button type="button" id="fpCallGmBtn">GM 호출</button>`;
-        }
-        if (isGM) {
-          staffControls += `<button type="button" id="fpCompleteBtn">처리완료</button>`;
-        }
-        if (isMaster) {
-          staffControls += `<button type="button" id="fpDeleteBtn" style="color:var(--danger);border-color:var(--danger);">삭제</button>`;
-        }
+    // 비밀번호 찾기 인증번호 발송
+    sendResetCodeBtn?.addEventListener("click", async () => {
+      const email = String(document.getElementById("resetEmail")?.value || "").trim();
+      if (!email) {
+        setFormMessage(resetPwMsg, "가입한 이메일을 입력해 주세요.", true);
+        return;
       }
+      try {
+        setFormMessage(resetPwMsg, "인증번호 발송 중...");
+        const data = await apiRequest("/api/reset-password/send-code", {
+          method: "POST",
+          body: { email }
+        });
+        setFormMessage(resetPwMsg, data.message || "인증번호가 발송되었습니다.");
+      } catch (err) {
+        setFormMessage(resetPwMsg, err.message, true);
+      }
+    });
 
-      popup.innerHTML = `
-        <div class="chat-popup-header">
-          <div class="chat-popup-title-wrap">
-            <span class="chat-popup-badge">[${escapeHtml(item.inquiryTypeLabel)}] · ${escapeHtml(INQUIRY_STATUS_LABELS[item.status] || item.status)}</span>
-            <span class="chat-popup-title">${escapeHtml(item.displayTitle || item.title)}</span>
-          </div>
-          <button type="button" class="chat-popup-close" id="fpCloseHeaderBtn" aria-label="채팅창 닫기">×</button>
-        </div>
-        ${staffControls ? `<div class="chat-popup-staff-bar">${staffControls}</div>` : ''}
-        <div class="chat-popup-messages" id="fpMessagesBox"></div>
-        <div class="chat-popup-input-area">
-          <div id="fpAttachPreview" style="font-size:0.72rem;color:var(--accent);" hidden></div>
-          <form class="chat-popup-form" id="fpSendForm">
-            <input type="file" id="fpFileInput" accept="image/*" multiple hidden />
-            <button type="button" class="chat-popup-icon-btn" id="fpAttachBtn" title="이미지 첨부">+</button>
-            <textarea id="fpMsgInput" rows="1" placeholder="메시지 입력 (Enter 전송)"></textarea>
-            <button type="submit" class="chat-popup-send-btn">전송</button>
-          </form>
-        </div>
-      `;
-
-      document.getElementById('fpCloseHeaderBtn')?.addEventListener('click', window.closeFloatingChatPopup);
-      bindFloatingChatControls(item.id);
-    }
-
-    const msgBox = document.getElementById('fpMessagesBox');
-    if (!msgBox) return;
-
-    const wasAtBottom = msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight < 60;
-
-    msgBox.innerHTML = msgs.map((m) => {
-      const isMine = m.senderGamertag === window.currentUser.username;
-      const timeStr = new Date(m.createdAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-      const imgsHtml = Array.isArray(m.attachments) && m.attachments.length > 0
-        ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;">${m.attachments.map((u) => `<a href="${escapeHtml(u)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(u)}" style="width:76px;height:76px;object-fit:cover;border-radius:8px;" /></a>`).join('')}</div>`
-        : '';
-
-      return `
-        <div class="chat-bubble-row ${isMine ? 'is-mine' : 'is-other'}">
-          ${!isMine ? `<span class="chat-sender-name">${escapeHtml(m.senderNickname)} (${escapeHtml(m.senderRole)})</span>` : ''}
-          <div class="chat-bubble">${escapeHtml(m.message || '')}${imgsHtml}</div>
-          <span class="chat-bubble-time">${timeStr}</span>
-        </div>
-      `;
-    }).join('');
-
-    if (initialRender || wasAtBottom) {
-      msgBox.scrollTop = msgBox.scrollHeight;
-    }
-  } catch (err) {
-    if (initialRender) {
-      alert(err.message);
-      window.closeFloatingChatPopup();
-    }
-  }
-}
-
-function bindFloatingChatControls(inquiryId) {
-  const form = document.getElementById('fpSendForm');
-  const input = document.getElementById('fpMsgInput');
-  const fileBtn = document.getElementById('fpAttachBtn');
-  const fileInput = document.getElementById('fpFileInput');
-  const preview = document.getElementById('fpAttachPreview');
-
-  input?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // 비밀번호 재설정 제출
+    forgotForm?.addEventListener("submit", async (e) => {
       e.preventDefault();
-      form?.requestSubmit();
-    }
-  });
+      const email = String(document.getElementById("resetEmail")?.value || "").trim();
+      const code = String(document.getElementById("resetCode")?.value || "").trim();
+      const newPassword = String(document.getElementById("resetNewPassword")?.value || "");
+      const newPasswordConfirm = String(document.getElementById("resetNewPasswordConfirm")?.value || "");
 
-  fileBtn?.addEventListener('click', () => fileInput?.click());
-  fileInput?.addEventListener('change', async (e) => {
-    const files = e.target.files ? Array.from(e.target.files) : [];
-    fileInput.value = '';
-    for (const file of files) {
-      if (preview) {
-        preview.hidden = false;
-        preview.textContent = '이미지 업로드 중...';
+      try {
+        setFormMessage(resetPwMsg, "비밀번호 변경 중...");
+        const data = await apiRequest("/api/reset-password/confirm", {
+          method: "POST",
+          body: { email, code, newPassword, newPasswordConfirm }
+        });
+        alert(data.message || "비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요.");
+        forgotForm.reset();
+        switchAuthTab("login");
+      } catch (err) {
+        setFormMessage(resetPwMsg, err.message, true);
       }
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch('/api/upload/inquiry-image', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (res.ok && data.url) floatingChatAttachUrls.push(data.url);
-    }
-    if (preview) {
-      if (floatingChatAttachUrls.length > 0) {
-        preview.hidden = false;
-        preview.textContent = `첨부 이미지 ${floatingChatAttachUrls.length}장 준비됨`;
-      } else {
-        preview.hidden = true;
-      }
-    }
-  });
+    });
+  }
 
-  form?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const text = input?.value.trim() || '';
-    if (!text && floatingChatAttachUrls.length === 0) return;
-    const sendUrls = [...floatingChatAttachUrls];
-    if (input) input.value = '';
-    floatingChatAttachUrls = [];
-    if (preview) preview.hidden = true;
+  /* =========================
+     04. PROFILE SIDEBAR & ADMIN MEMBERS
+  ========================= */
+  function openProfileSidebar() {
+    const sidebar = document.getElementById("profileSidebar");
+    const backdrop = document.getElementById("profileBackdrop");
+    if (sidebar) {
+      sidebar.classList.add("open");
+      sidebar.setAttribute("aria-hidden", "false");
+    }
+    if (backdrop) backdrop.classList.add("open");
+  }
+
+  function closeProfileSidebar() {
+    const sidebar = document.getElementById("profileSidebar");
+    const backdrop = document.getElementById("profileBackdrop");
+    const editBox = document.getElementById("nicknameEditBox");
+    if (sidebar) {
+      sidebar.classList.remove("open");
+      sidebar.setAttribute("aria-hidden", "true");
+    }
+    if (backdrop) backdrop.classList.remove("open");
+    if (editBox) editBox.hidden = true;
+  }
+
+  window.closeProfileSidebar = closeProfileSidebar;
+
+  function initProfileAndAdmin() {
+    document.getElementById("openProfileBtn")?.addEventListener("click", openProfileSidebar);
+    document.getElementById("closeProfileBtn")?.addEventListener("click", closeProfileSidebar);
+    document.getElementById("profileBackdrop")?.addEventListener("click", closeProfileSidebar);
+
+    const toggleNickBtn = document.getElementById("toggleNicknameEditBtn");
+    const nickEditBox = document.getElementById("nicknameEditBox");
+    const newNickInput = document.getElementById("newNicknameInput");
+    const saveNickBtn = document.getElementById("saveNicknameBtn");
+
+    toggleNickBtn?.addEventListener("click", () => {
+      if (!nickEditBox) return;
+      nickEditBox.hidden = !nickEditBox.hidden;
+      if (!nickEditBox.hidden && newNickInput) {
+        newNickInput.value = currentUser?.nickname || "";
+        newNickInput.focus();
+      }
+    });
+
+    saveNickBtn?.addEventListener("click", async () => {
+      const nickname = String(newNickInput?.value || "").trim();
+      if (!nickname) return alert("새 닉네임을 입력해 주세요.");
+      try {
+        const data = await apiRequest("/api/profile/nickname", {
+          method: "PATCH",
+          body: { nickname }
+        });
+        updateUIForUser(data.user);
+        if (nickEditBox) nickEditBox.hidden = true;
+        alert("닉네임이 변경되었습니다.");
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+
+    document.getElementById("logoutBtn")?.addEventListener("click", async () => {
+      try {
+        await apiRequest("/api/logout", { method: "POST" });
+      } catch {
+        // 무시
+      }
+      closeProfileSidebar();
+      updateUIForUser(null);
+    });
+
+    const memberOverlay = document.getElementById("memberModalOverlay");
+    const closeMemberBtn = document.getElementById("closeMemberModalBtn");
+    const openMemberBtn = document.getElementById("openMemberModalBtn");
+
+    closeMemberBtn?.addEventListener("click", () => closeOverlay(memberOverlay));
+    memberOverlay?.addEventListener("click", (e) => {
+      if (e.target === memberOverlay) closeOverlay(memberOverlay);
+    });
+
+    openMemberBtn?.addEventListener("click", async () => {
+      closeProfileSidebar();
+      openOverlay(memberOverlay);
+      await loadMembersList();
+    });
+  }
+
+  async function loadMembersList() {
+    const container = document.getElementById("memberListContainer");
+    const msgEl = document.getElementById("memberModalMessage");
+    if (!container) return;
+
+    setFormMessage(msgEl, "");
+    container.innerHTML = `<div class="empty-state">회원 목록을 불러오는 중입니다...</div>`;
 
     try {
-      await apiRequest(`/inquiries/${encodeURIComponent(inquiryId)}/messages`, {
-        method: 'POST',
-        body: JSON.stringify({ message: text, attachments: sendUrls })
+      const data = await apiRequest("/api/admin/users");
+      const users = data.users || [];
+      if (users.length === 0) {
+        container.innerHTML = `<div class="empty-state">등록된 회원이 없습니다.</div>`;
+        return;
+      }
+
+      container.innerHTML = users
+        .map(
+          (u) => `
+          <div class="member-item" style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px;border-radius:8px;border:1px solid var(--border);margin-bottom:8px;flex-wrap:wrap;">
+            <div>
+              <strong>${escapeHtml(u.nickname)}</strong>
+              <span style="font-size:0.8rem;opacity:0.75;">(${escapeHtml(u.username)})</span>
+              <div style="font-size:0.75rem;opacity:0.7;">${escapeHtml(u.email || "-")}</div>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select data-role-select="${escapeHtml(u.id)}" style="padding:6px 8px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border);">
+                <option value="USER" ${u.role === "USER" ? "selected" : ""}>USER</option>
+                <option value="GUIDE" ${u.role === "GUIDE" ? "selected" : ""}>GUIDE</option>
+                <option value="MANAGER" ${u.role === "MANAGER" ? "selected" : ""}>MANAGER</option>
+                <option value="GM" ${u.role === "GM" ? "selected" : ""}>GM</option>
+              </select>
+              <button type="button" class="header-button" data-save-role="${escapeHtml(u.id)}">적용</button>
+            </div>
+          </div>
+        `
+        )
+        .join("");
+
+      container.querySelectorAll("[data-save-role]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const uid = btn.getAttribute("data-save-role");
+          const selectEl = container.querySelector(`[data-role-select="${uid}"]`);
+          const role = selectEl?.value;
+          try {
+            await apiRequest(`/api/admin/users/${encodeURIComponent(uid)}/role`, {
+              method: "PATCH",
+              body: { role }
+            });
+            setFormMessage(msgEl, "권한이 변경되었습니다.");
+          } catch (err) {
+            setFormMessage(msgEl, err.message, true);
+          }
+        });
       });
-      await refreshFloatingChatPopup(false);
     } catch (err) {
-      alert(err.message || '메시지 전송에 실패했습니다.');
+      setFormMessage(msgEl, err.message, true);
+      container.innerHTML = "";
     }
-  });
+  }
 
-  document.getElementById('fpClaimBtn')?.addEventListener('click', async () => {
-    try {
-      await apiRequest(`/inquiries/${encodeURIComponent(inquiryId)}/claim`, { method: 'POST' });
-      await refreshFloatingChatPopup(true);
-      loadDrawerInquiries();
-    } catch (err) {
-      alert(err.message);
-    }
-  });
+  /* =========================
+     05. NOTIFICATIONS & PUSH
+  ========================= */
+  async function loadNotifications() {
+    if (!currentUser) return;
+    const badge = document.getElementById("notificationBadge");
+    const listEl = document.getElementById("notificationList");
+    if (!listEl) return;
 
-  document.getElementById('fpCallGmBtn')?.addEventListener('click', async () => {
     try {
-      const res = await apiRequest(`/inquiries/${encodeURIComponent(inquiryId)}/call-gm`, { method: 'POST' });
-      alert(res.message || 'GM 호출 완료');
-    } catch (err) {
-      alert(err.message);
-    }
-  });
+      const data = await apiRequest("/api/notifications");
+      const items = data.notifications || [];
+      const unreadCount = Number(data.unreadCount ?? items.filter((n) => !n.isRead).length);
 
-  document.getElementById('fpCompleteBtn')?.addEventListener('click', async () => {
-    if (!confirm('처리 완료 및 비공개 기록지로 이관하시겠습니까?')) return;
-    try {
-      await apiRequest(`/inquiries/${encodeURIComponent(inquiryId)}/complete`, { method: 'POST' });
-      window.closeFloatingChatPopup();
-      loadDrawerInquiries();
-    } catch (err) {
-      alert(err.message);
-    }
-  });
+      if (badge) {
+        badge.textContent = String(unreadCount);
+        badge.hidden = unreadCount <= 0;
+      }
 
-  document.getElementById('fpDeleteBtn')?.addEventListener('click', async () => {
-    if (!confirm('이 문의를 영구 삭제하시겠습니까?')) return;
-    try {
-      await apiRequest(`/inquiries/${encodeURIComponent(inquiryId)}`, { method: 'DELETE' });
-      window.closeFloatingChatPopup();
-      loadDrawerInquiries();
-    } catch (err) {
-      alert(err.message);
+      if (items.length === 0) {
+        listEl.innerHTML = `<div class="notification-empty">새로운 알림이 없습니다.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = items
+        .map(
+          (n) => `
+          <div class="notification-item ${n.isRead ? "" : "unread"}" data-notif-id="${escapeHtml(n.id)}" data-notif-view="${escapeHtml(n.targetView || "")}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;">
+            <div style="font-size:0.84rem;font-weight:${n.isRead ? "400" : "700"};">${escapeHtml(n.title || n.message)}</div>
+            <div style="font-size:0.72rem;opacity:0.7;margin-top:2px;">${escapeHtml(formatDate(n.createdAt))}</div>
+          </div>
+        `
+        )
+        .join("");
+
+      listEl.querySelectorAll("[data-notif-id]").forEach((el) => {
+        el.addEventListener("click", async () => {
+          const id = el.getAttribute("data-notif-id");
+          const view = el.getAttribute("data-notif-view");
+          try {
+            await apiRequest(`/api/notifications/${encodeURIComponent(id)}/read`, { method: "POST" });
+            await loadNotifications();
+          } catch {
+            // 무시
+          }
+          if (view && typeof window.spaNavigate === "function") {
+            window.spaNavigate(view);
+          }
+        });
+      });
+    } catch {
+      // 무시
     }
+  }
+
+  function startNotificationPolling() {
+    stopNotificationPolling();
+    notificationTimer = setInterval(() => {
+      if (currentUser) loadNotifications();
+    }, 15000);
+  }
+
+  function initNotifications() {
+    const bellBtn = document.getElementById("notificationBellBtn");
+    const dropdown = document.getElementById("notificationDropdown");
+    const markAllBtn = document.getElementById("markAllReadBtn");
+    const enablePushBtn = document.getElementById("enablePushBtn");
+
+    bellBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!dropdown) return;
+      const isHidden = dropdown.hidden;
+      dropdown.hidden = !isHidden;
+      bellBtn.setAttribute("aria-expanded", String(isHidden));
+      if (isHidden) loadNotifications();
+    });
+
+    document.addEventListener("click", (e) => {
+      if (dropdown && !dropdown.hidden && !e.target.closest("#notificationWrapper")) {
+        dropdown.hidden = true;
+        bellBtn?.setAttribute("aria-expanded", "false");
+      }
+    });
+
+    markAllBtn?.addEventListener("click", async () => {
+      try {
+        await apiRequest("/api/notifications/read-all", { method: "POST" });
+        await loadNotifications();
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+
+    enablePushBtn?.addEventListener("click", async () => {
+      if (!("Notification" in window)) {
+        return alert("이 브라우저는 알림 기능을 지원하지 않습니다.");
+      }
+      const perm = await Notification.requestPermission();
+      alert(perm === "granted" ? "브라우저 알림이 허용되었습니다." : "알림 권한이 허용되지 않았습니다.");
+    });
+  }
+
+  /* =========================
+     06. INQUIRY DRAWER & SUPPORT BTN
+  ========================= */
+  function openInquiryDrawer() {
+    const drawer = document.getElementById("inquiryDrawer");
+    const backdrop = document.getElementById("inquiryDrawerBackdrop");
+    if (drawer) {
+      drawer.classList.add("open");
+      drawer.setAttribute("aria-hidden", "false");
+    }
+    if (backdrop) backdrop.classList.add("open");
+  }
+
+  function closeInquiryDrawer() {
+    const drawer = document.getElementById("inquiryDrawer");
+    const backdrop = document.getElementById("inquiryDrawerBackdrop");
+    if (drawer) {
+      drawer.classList.remove("open");
+      drawer.setAttribute("aria-hidden", "true");
+    }
+    if (backdrop) backdrop.classList.remove("open");
+  }
+
+  window.closeInquiryDrawer = closeInquiryDrawer;
+
+  function initInquiryDrawer() {
+    document.getElementById("openInquiryDrawerBtn")?.addEventListener("click", openInquiryDrawer);
+    document.getElementById("closeInquiryDrawerBtn")?.addEventListener("click", closeInquiryDrawer);
+    document.getElementById("inquiryDrawerBackdrop")?.addEventListener("click", closeInquiryDrawer);
+
+    document.getElementById("supportBtn")?.addEventListener("click", () => {
+      if (typeof window.spaNavigate === "function") {
+        window.spaNavigate("support");
+      } else {
+        window.location.hash = "#support";
+      }
+    });
+  }
+
+  /* =========================
+     07. CONTENT DETAIL MODAL
+  ========================= */
+  function initContentDetailModal() {
+    const overlay = document.getElementById("contentDetailModalOverlay");
+    const closeBtn = document.getElementById("closeContentDetailBtn");
+    const codeEl = document.getElementById("contentDetailCode");
+    const titleEl = document.getElementById("contentDetailTitle");
+    const subEl = document.getElementById("contentDetailSubtitle");
+    const bodyEl = document.getElementById("contentDetailBody");
+
+    function openContent(key) {
+      const info = CONTENT_DETAILS[key];
+      if (!info || !overlay) return;
+      if (codeEl) codeEl.textContent = info.code;
+      if (titleEl) titleEl.textContent = info.title;
+      if (subEl) subEl.textContent = info.subtitle;
+      if (bodyEl) {
+        bodyEl.innerHTML = `<ul style="padding-left:18px;line-height:1.7;margin-top:12px;">${info.items
+          .map((item) => `<li style="margin-bottom:8px;">${escapeHtml(item)}</li>`)
+          .join("")}</ul>`;
+      }
+      openOverlay(overlay);
+    }
+
+    document.querySelectorAll("[data-content-key]").forEach((card) => {
+      const key = card.getAttribute("data-content-key");
+      card.addEventListener("click", () => openContent(key));
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openContent(key);
+        }
+      });
+    });
+
+    closeBtn?.addEventListener("click", () => closeOverlay(overlay));
+    overlay?.addEventListener("click", (e) => {
+      if (e.target === overlay) closeOverlay(overlay);
+    });
+  }
+
+  /* =========================
+     08. BOOT
+  ========================= */
+  document.addEventListener("DOMContentLoaded", async () => {
+    initThemeAndNav();
+    initAuthModal();
+    initProfileAndAdmin();
+    initNotifications();
+    initInquiryDrawer();
+    initContentDetailModal();
+    await checkSession();
   });
-}
+})();
