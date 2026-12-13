@@ -399,15 +399,16 @@
             .map((t) => `<span style="font-size:0.78rem;color:var(--accent);margin-right:6px;">#${escapeHtml(t)}</span>`)
             .join("");
 
+          const alreadyRead = Boolean(post.hasReadByMe || post.isRead);
           const readBadgeHtml =
-            boardKey === "notice" && state.user
-              ? post.hasReadByMe
+            boardKey === "notices" && state.user
+              ? alreadyRead
                 ? `<span style="font-size:0.75rem;opacity:0.75;">✓ 읽음 확인됨</span>`
                 : `<button type="button" class="header-button" data-mark-read="${escapeHtml(post.id)}">읽음 확인</button>`
               : "";
 
           const readersInfoHtml =
-            boardKey === "notice" && isGMUser(state.user) && Array.isArray(post.readers)
+            boardKey === "notices" && isGMUser(state.user) && Array.isArray(post.readers)
               ? `<div style="margin-top:8px;font-size:0.78rem;opacity:0.8;">열람자 (${post.readers.length}명): ${
                   post.readers.map((r) => `${escapeHtml(r.nickname)}(${escapeHtml(r.role)})`).join(", ") || "없음"
                 }</div>`
@@ -770,6 +771,7 @@
               method: "POST"
             });
             alert(`처리 완료되었습니다. (기록번호: ${res.archiveNumber || "-"})`);
+            state.selectedInquiryId = null;
             await loadSupportInquiries(null);
           } catch (err) {
             alert(err.message);
@@ -1090,7 +1092,6 @@
     window.addEventListener("seleria:auth-changed", async () => {
       await refreshCurrentUser();
       await renderInquiryDrawer();
-      await navigateTo(state.currentView, false);
     });
   }
 
