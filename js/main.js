@@ -457,16 +457,17 @@ async function handleResetPasswordSubmit(e) {
 }
 
 /* =========================
-  03. 홈 히어로 & 서버 소개 직접 수정 연동
+  03. START 모달 & 홈 히어로/서버 소개 수정 연동
 ========================= */
-function ensureServerInfoModal() {
-  if (document.getElementById('serverInfoModalOverlay')) return;
+function openServerInfoModal() {
+  const existing = document.getElementById('serverInfoModalOverlay');
+  if (existing) existing.remove();
 
   const overlay = document.createElement('div');
   overlay.id = 'serverInfoModalOverlay';
-  overlay.className = 'modal-overlay';
+  overlay.className = 'modal-overlay active';
   overlay.style.cssText =
-    'position:fixed;inset:0;background:rgba(0,0,0,0.65);display:none;align-items:center;justify-content:center;z-index:9999;padding:18px;';
+    'position:fixed;inset:0;background:rgba(0,0,0,0.65);display:flex;align-items:center;justify-content:center;z-index:9999;padding:18px;';
 
   overlay.innerHTML = `
     <div class="modal-card" style="width:100%;max-width:420px;background:var(--card-bg, #1f1b18);color:var(--text-main, #fff);border:1px solid var(--card-border, rgba(255,255,255,0.15));border-radius:16px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,0.5);">
@@ -482,7 +483,7 @@ function ensureServerInfoModal() {
         <div style="padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <div>
             <div style="font-size:0.75rem;color:var(--text-muted, #b8aea6);">서버 주소</div>
-            <div id="serverModalAddressValue" style="font-size:1rem;font-weight:700;margin-top:2px;word-break:break-all;">-</div>
+            <div style="font-size:1rem;font-weight:700;margin-top:2px;word-break:break-all;">${escapeHtml(cachedSiteContent.serverAddress || '-')}</div>
           </div>
           <button type="button" id="copyServerAddressBtn" style="padding:6px 10px;border-radius:8px;border:1px solid var(--card-border, rgba(255,255,255,0.2));background:transparent;color:inherit;font-size:0.78rem;cursor:pointer;white-space:nowrap;">복사</button>
         </div>
@@ -490,26 +491,23 @@ function ensureServerInfoModal() {
         <div style="padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <div>
             <div style="font-size:0.75rem;color:var(--text-muted, #b8aea6);">서버 포트</div>
-            <div id="serverModalPortValue" style="font-size:1rem;font-weight:700;margin-top:2px;">-</div>
+            <div style="font-size:1rem;font-weight:700;margin-top:2px;">${escapeHtml(cachedSiteContent.serverPort || '-')}</div>
           </div>
           <button type="button" id="copyServerPortBtn" style="padding:6px 10px;border-radius:8px;border:1px solid var(--card-border, rgba(255,255,255,0.2));background:transparent;color:inherit;font-size:0.78rem;cursor:pointer;white-space:nowrap;">복사</button>
         </div>
       </div>
 
-      <button type="button" id="confirmCloseServerInfoBtn" class="submit-button" style="width:100%;margin-top:16px;">닫기</button>
+      <button type="button" id="confirmServerInfoCloseBtn" class="submit-button" style="width:100%;margin-top:16px;">닫기</button>
     </div>
   `;
 
   document.body.appendChild(overlay);
 
-  const closeModal = () => {
-    overlay.style.display = 'none';
-  };
-
-  document.getElementById('closeServerInfoModalBtn')?.addEventListener('click', closeModal);
-  document.getElementById('confirmCloseServerInfoBtn')?.addEventListener('click', closeModal);
+  const closeIt = () => overlay.remove();
+  document.getElementById('closeServerInfoModalBtn')?.addEventListener('click', closeIt);
+  document.getElementById('confirmServerInfoCloseBtn')?.addEventListener('click', closeIt);
   overlay.addEventListener('click', (e) => {
-    if (e.target === overlay) closeModal();
+    if (e.target === overlay) closeIt();
   });
 
   document.getElementById('copyServerAddressBtn')?.addEventListener('click', async () => {
@@ -527,19 +525,9 @@ function ensureServerInfoModal() {
   });
 }
 
-function openServerInfoModal() {
-  ensureServerInfoModal();
-  const addrEl = document.getElementById('serverModalAddressValue');
-  const portEl = document.getElementById('serverModalPortValue');
-  if (addrEl) addrEl.textContent = cachedSiteContent.serverAddress || '-';
-  if (portEl) portEl.textContent = cachedSiteContent.serverPort || '-';
-
-  const overlay = document.getElementById('serverInfoModalOverlay');
-  if (overlay) overlay.style.display = 'flex';
-}
+window.openServerInfoModal = openServerInfoModal;
 
 function initHeroStartModalAndButton() {
-  ensureServerInfoModal();
   const heroTitleEl = document.getElementById('homeHeroTitle');
   if (heroTitleEl && (!cachedSiteContent.heroTitle || cachedSiteContent.heroTitle === '셀레리아')) {
     cachedSiteContent.heroTitle = 'SELERIA';
@@ -558,9 +546,6 @@ function initHeroStartModalAndButton() {
   }
 }
 
-/* =========================
-  03. 홈 히어로 & 서버 소개 직접 수정 연동
-========================= */
 function bindSiteContentEditor() {
   document.getElementById('editSiteContentBtn')?.addEventListener('click', () => {
     if (!isMasterUser()) return;
@@ -697,7 +682,7 @@ async function handleSaveSiteContent() {
     alert(err.message);
   }
 }
-
+  
 /* =========================
   04. 알림 전체 삭제 버튼 추가
 ========================= */
