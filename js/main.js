@@ -90,11 +90,11 @@ let resetEmailVerified = false;
 let resetVerifiedEmail = '';
 
 // 홈 히어로 & 서버 소개 상태
-cachedSiteContent = {
-  ...cachedSiteContent,
+let cachedSiteContent = {
+  heroEyebrow: 'MINECRAFT BEDROCK · LIFE & ADVENTURE SERVER',
   heroTitle: 'SELERIA',
-  serverAddress: 'play.seleria.kr', // 기본 서버 주소 (원하는 값으로 수정)
-  serverPort: '19132',             // 기본 서버 포트 (마인크래프트 베드락 기본 포트 예시)
+  serverAddress: 'play.seleria.kr', // 기본 서버 주소
+  serverPort: '19132',             // 기본 서버 포트
   heroSubtitle: 'FARM',
   heroDescription: '사계절이 흐르는 별빛 농장에서\n나만의 이야기와 모험을 시작하세요.',
   serverIntroTitle: '서버 소개',
