@@ -161,6 +161,60 @@ async function ensureVerificationTable(env) {
   `).run();
 }
 
+async function ensurePasswordResetTable(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS password_resets (
+      email TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      verified INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL
+    )
+  `).run();
+}
+
+async function ensureSiteContentTable(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS site_content (
+      id TEXT PRIMARY KEY,
+      hero_title TEXT NOT NULL,
+      hero_subtitle TEXT NOT NULL,
+      server_intro_title TEXT NOT NULL,
+      server_intro_body TEXT NOT NULL,
+      updated_by_id TEXT,
+      updated_by_name TEXT,
+      updated_at TEXT NOT NULL
+    )
+  `).run();
+
+  const existing = await env.DB.prepare(`
+    SELECT id FROM site_content WHERE id = 'HOME_MAIN' LIMIT 1
+  `).first();
+
+  if (!existing) {
+    const now = new Date().toISOString();
+    await env.DB.prepare(`
+      INSERT INTO site_content (
+        id,
+        hero_title,
+        hero_subtitle,
+        server_intro_title,
+        server_intro_body,
+        updated_by_id,
+        updated_by_name,
+        updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, NULL, 'SYSTEM', ?)
+    `).bind(
+      "HOME_MAIN",
+      "셀레리아 팜 (SELERIA FARM)",
+      "함께 가꾸고 소통하는 셀레리아 팜 서버에 오신 것을 환영합니다.",
+      "서버 소개",
+      "셀레리아 팜 서버의 주요 콘텐츠와 운영 안내를 확인해 보세요.",
+      now
+    ).run();
+  }
+}
+
 async function ensureNoticesTable(env) {
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS notices (
@@ -460,26 +514,20 @@ async function getCollaboratorRecord(env, inquiryId, userId) {
 async function canViewInquiry(env, user, inquiry) {
   if (!user || !inquiry) return false;
 
-  // 1. GM(최초 관리자 포함)은 담당자 설정 여부와 무관하게 모든 문의 및 대화 열람 가능
   if (isGM(user)) return true;
 
-  // 2. 문의 작성자 본인
   if (inquiry.author_id === user.id) {
     return true;
   }
 
-  // 3. MANAGER 권한 규칙
   if (isManager(user)) {
-    // 버그, 캐시는 아예 접근 불가
     if (MANAGER_BLOCKED_TYPES.has(inquiry.inquiry_type)) return false;
     if (!MANAGER_ALLOWED_TYPES.has(inquiry.inquiry_type)) return false;
 
-    // 아직 담당자가 없을 때(미배정)만 열람 가능 (담당하기를 누르기 전)
     if (!inquiry.primary_handler_id) {
       return true;
     }
 
-    // 담당자가 설정된 후에는 "본인이 담당자인 경우"만 열람 가능 (다른 MANAGER는 차단)
     if (inquiry.primary_handler_id === user.id) {
       return true;
     }
@@ -495,13 +543,10 @@ async function canSpeakInInquiry(env, user, inquiry) {
   if (!user || !inquiry) return false;
   if (inquiry.status === "ARCHIVED") return false;
 
-  // 1. 문의 작성자 본인
   if (inquiry.author_id === user.id) return true;
 
-  // 2. GM(최초 관리자 포함)은 모든 문의 대화 참여 가능
   if (isGM(user)) return true;
 
-  // 3. MANAGER는 담당자가 설정된 후 '본인이 담당자'일 때만 대화 가능 (담당하기 전에는 먼저 담당하기를 눌러야 함)
   if (isManager(user)) {
     if (MANAGER_BLOCKED_TYPES.has(inquiry.inquiry_type)) return false;
     if (inquiry.primary_handler_id === user.id) return true;
@@ -630,7 +675,7 @@ async function ensureAllBoardTables(env) {
   for (const tbl of ["notices", "events", "community_posts"]) {
     try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN scheduled_at TEXT`).run(); } catch {}
     try { await env.DB.prepare(`ALTER TABLE ${tbl} ADD COLUMN hashtags_json TEXT DEFAULT '[]'`).run(); } catch {}
-  }   
+  }
 }
 
 async function notifyAllUsersNewPost(env, boardType, postId, title, actorName) {
@@ -942,6 +987,7 @@ async function deleteRichComment(request, env, boardType, postId, commentId) {
     return errorResponse("댓글 삭제 중 오류가 발생했습니다.", 500);
   }
 }
+
 async function markNoticeRead(request, env, noticeId) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
@@ -966,7 +1012,7 @@ async function markNoticeRead(request, env, noticeId) {
     return errorResponse("읽음 확인 처리 중 오류가 발생했습니다.", 500);
   }
 }
-   
+
 function isStaffUser(user) {
   return Boolean(user && (isManager(user) || isGM(user)));
 }
@@ -1289,20 +1335,28 @@ export default {
     if (path === "/api/verify-code") return method === "POST" ? verifyEmailCode(request, env) : errorResponse("Method not allowed", 405);
     if (path === "/api/register") return method === "POST" ? registerUser(request, env) : errorResponse("Method not allowed", 405);
     if (path === "/api/login") return method === "POST" ? loginUser(request, env) : errorResponse("Method not allowed", 405);
+    if (path === "/api/password-reset/send-code") return method === "POST" ? sendPasswordResetCode(request, env) : errorResponse("Method not allowed", 405);
+    if (path === "/api/password-reset/verify-code") return method === "POST" ? verifyPasswordResetCode(request, env) : errorResponse("Method not allowed", 405);
+    if (path === "/api/password-reset/reset") return method === "POST" ? resetPasswordWithCode(request, env) : errorResponse("Method not allowed", 405);
     if (path === "/api/profile/nickname") return method === "POST" ? changeNickname(request, env) : errorResponse("Method not allowed", 405);
     if (path === "/api/me") return method === "GET" ? checkSession(request, env) : errorResponse("Method not allowed", 405);
     if (path === "/api/logout") return method === "POST" ? logoutUser(request, env) : errorResponse("Method not allowed", 405);
+
+    if (path === "/api/site-content") {
+      if (method === "GET") return getSiteContent(request, env);
+      if (method === "PUT" || method === "POST") return updateSiteContentByMasterGM(request, env);
+      return errorResponse("Method not allowed", 405);
+    }
 
     const publicProfileMatch = path.match(/^\/api\/members\/([a-f0-9-]+)$/i);
     if (publicProfileMatch) return method === "GET" ? getPublicMemberProfile(request, env, publicProfileMatch[1]) : errorResponse("Method not allowed", 405);
     if (path === "/api/admin/members") return method === "GET" ? getMemberList(request, env) : errorResponse("Method not allowed", 405);
     if (path === "/api/admin/members/role") return method === "POST" ? changeMemberRole(request, env) : errorResponse("Method not allowed", 405);
+    if (path === "/api/admin/members/gamertag") return method === "POST" ? changeMemberGamertagByMasterGM(request, env) : errorResponse("Method not allowed", 405);
 
     const memberDeleteMatch = path.match(/^\/api\/admin\/members\/([a-f0-9-]+)$/i);
     if (memberDeleteMatch) return method === "DELETE" ? deleteMemberByMasterGM(request, env, memberDeleteMatch[1]) : errorResponse("Method not allowed", 405);
 
-
-    // 게시판 통합 라우팅 (공지사항 · 이벤트 · 유저소통 + 공지 읽음 체크)
     const boardRouteMatch = path.match(/^\/api\/(notices|events|community)(?:\/([a-f0-9-]+)(?:\/(comments|read)(?:\/([a-f0-9-]+))?)?)?$/i);
     if (boardRouteMatch) {
       const [, rawBoard, postId, sub, commentId] = boardRouteMatch;
@@ -1331,7 +1385,6 @@ export default {
       return errorResponse("Method not allowed", 405);
     }
 
-    // GUIDE 안내 지침 라우팅
     if (path === "/api/staff-guides") {
       if (method === "GET") return listStaffGuides(request, env);
       if (method === "POST") return createStaffGuide(request, env);
@@ -1346,7 +1399,6 @@ export default {
       return errorResponse("Method not allowed", 405);
     }
 
-    // 감사 로그 라우팅 (HWARIN1824 전용)
     if (path === "/api/audit-logs") {
       if (method === "GET") return listAuditLogsByMasterGM(request, env);
       if (method === "DELETE") return deleteAuditLogByMasterGM(request, env, "ALL");
@@ -1355,7 +1407,6 @@ export default {
     const auditMatch = path.match(/^\/api\/audit-logs\/([a-f0-9-]+)$/i);
     if (auditMatch) return method === "DELETE" ? deleteAuditLogByMasterGM(request, env, auditMatch[1]) : errorResponse("Method not allowed", 405);
 
-    // 문의 및 첨부파일 라우팅
     if (path === "/api/inquiries") {
       if (method === "GET") return listInquiries(request, env);
       if (method === "POST") return createInquiry(request, env);
@@ -1379,7 +1430,19 @@ export default {
     if (archiveDeleteMatch) return method === "DELETE" ? deleteArchiveByMasterGM(request, env, archiveDeleteMatch[1]) : errorResponse("Method not allowed", 405);
 
     if (path === "/api/stats/monthly") return method === "GET" ? getMonthlyStats(request, env) : errorResponse("Method not allowed", 405);
-    if (path === "/api/notifications") return method === "GET" ? listNotifications(request, env) : errorResponse("Method not allowed", 405);
+
+    if (path === "/api/notifications") {
+      if (method === "GET") return listNotifications(request, env);
+      if (method === "DELETE") return deleteNotifications(request, env);
+      return errorResponse("Method not allowed", 405);
+    }
+    const notificationDeleteMatch = path.match(/^\/api\/notifications\/([a-f0-9-]+)$/i);
+    if (notificationDeleteMatch) {
+      return method === "DELETE"
+        ? deleteSingleNotification(request, env, notificationDeleteMatch[1])
+        : errorResponse("Method not allowed", 405);
+    }
+
     if (path === "/api/notifications/read") return method === "POST" ? markNotificationRead(request, env) : errorResponse("Method not allowed", 405);
     if (path === "/api/push/subscribe") return method === "POST" ? subscribePush(request, env) : errorResponse("Method not allowed", 405);
     if (path === "/api/upload/inquiry-image") return method === "POST" ? uploadInquiryImage(request, env) : errorResponse("Method not allowed", 405);
@@ -1556,6 +1619,206 @@ async function verifyEmailCode(request, env) {
   } catch (error) {
     console.error("인증번호 확인 오류:", error);
     return errorResponse("인증 확인 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function sendPasswordResetCode(request, env) {
+  try {
+    if (!requireSameOrigin(request)) {
+      return errorResponse("잘못된 요청입니다.", 403);
+    }
+
+    const data = await request.json();
+    const email = String(data.email || "").trim().toLowerCase();
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (!emailPattern.test(email) || email.length > 254) {
+      return errorResponse("올바른 이메일 주소를 입력해 주세요.");
+    }
+
+    await ensurePasswordResetTable(env);
+
+    const account = await env.DB.prepare(`
+      SELECT id, email, username
+      FROM users
+      WHERE email = ? COLLATE NOCASE
+      LIMIT 1
+    `).bind(email).first();
+
+    if (account) {
+      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+      await env.DB.prepare(`
+        INSERT INTO password_resets (email, code, verified, expires_at)
+        VALUES (?, ?, 0, ?)
+        ON CONFLICT(email) DO UPDATE SET
+          code = excluded.code,
+          verified = 0,
+          expires_at = excluded.expires_at
+      `).bind(email, code, expiresAt).run();
+
+      await sendEmail(env, {
+        to: account.email,
+        subject: "[셀레리아] 비밀번호 찾기 인증번호 안내",
+        body:
+          `안녕하세요. 셀레리아입니다.\n\n` +
+          `비밀번호 재설정 인증번호는 [${code}] 입니다.\n` +
+          `10분 이내에 인증번호를 입력해 주세요.`
+      });
+    }
+
+    return json({
+      success: true,
+      message: "회원가입 시 등록된 메일 주소로 인증번호를 발송했습니다."
+    });
+  } catch (error) {
+    console.error("비밀번호 찾기 인증번호 발송 오류:", error);
+    return errorResponse(`인증번호 발송 실패: ${error.message}`, 500);
+  }
+}
+
+async function verifyPasswordResetCode(request, env) {
+  try {
+    if (!requireSameOrigin(request)) {
+      return errorResponse("잘못된 요청입니다.", 403);
+    }
+
+    const data = await request.json();
+    const email = String(data.email || "").trim().toLowerCase();
+    const code = String(data.code || "").trim();
+
+    if (!email || !/^\d{6}$/.test(code)) {
+      return errorResponse("이메일과 6자리 인증번호를 입력해 주세요.");
+    }
+
+    await ensurePasswordResetTable(env);
+
+    const record = await env.DB.prepare(`
+      SELECT code, expires_at
+      FROM password_resets
+      WHERE email = ? COLLATE NOCASE
+      LIMIT 1
+    `).bind(email).first();
+
+    if (!record) {
+      return errorResponse("인증번호 요청 내역이 없습니다. 다시 요청해 주세요.");
+    }
+
+    if (new Date(record.expires_at) < new Date()) {
+      return errorResponse("인증번호 유효시간이 만료되었습니다. 다시 발송해 주세요.");
+    }
+
+    if (record.code !== code) {
+      return errorResponse("인증번호가 일치하지 않습니다.");
+    }
+
+    const verifiedExpires = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    await env.DB.prepare(`
+      UPDATE password_resets
+      SET verified = 1, expires_at = ?
+      WHERE email = ? COLLATE NOCASE
+    `).bind(verifiedExpires, email).run();
+
+    return json({
+      success: true,
+      message: "인증번호가 확인되었습니다. 새 비밀번호를 입력해 주세요."
+    });
+  } catch (error) {
+    console.error("비밀번호 찾기 인증 확인 오류:", error);
+    return errorResponse("인증번호 확인 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function resetPasswordWithCode(request, env) {
+  try {
+    if (!requireSameOrigin(request)) {
+      return errorResponse("잘못된 요청입니다.", 403);
+    }
+
+    const data = await request.json();
+    const email = String(data.email || "").trim().toLowerCase();
+    const newPassword = String(data.newPassword || "");
+    const passwordConfirm = String(data.passwordConfirm ?? data.newPassword ?? "");
+
+    if (!email) {
+      return errorResponse("이메일 주소를 입력해 주세요.");
+    }
+
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return errorResponse("새 비밀번호는 8~128자로 입력해 주세요.");
+    }
+
+    if (newPassword !== passwordConfirm) {
+      return errorResponse("새 비밀번호 확인이 일치하지 않습니다.");
+    }
+
+    await ensurePasswordResetTable(env);
+
+    const resetRecord = await env.DB.prepare(`
+      SELECT verified, expires_at
+      FROM password_resets
+      WHERE email = ? COLLATE NOCASE
+      LIMIT 1
+    `).bind(email).first();
+
+    if (
+      !resetRecord ||
+      Number(resetRecord.verified) !== 1 ||
+      new Date(resetRecord.expires_at) < new Date()
+    ) {
+      return errorResponse("이메일 인증이 완료되지 않았거나 만료되었습니다.");
+    }
+
+    const user = await env.DB.prepare(`
+      SELECT id, email, username
+      FROM users
+      WHERE email = ? COLLATE NOCASE
+      LIMIT 1
+    `).bind(email).first();
+
+    if (!user) {
+      return errorResponse("계정 정보를 찾을 수 없습니다.", 404);
+    }
+
+    const passwordHash = await hashPassword(newPassword);
+    const nowIso = new Date().toISOString();
+
+    await env.DB.batch([
+      env.DB.prepare(`
+        UPDATE users
+        SET password_hash = ?, updated_at = ?
+        WHERE id = ?
+      `).bind(passwordHash, nowIso, user.id),
+      env.DB.prepare(`
+        UPDATE sessions
+        SET revoked_at = ?
+        WHERE user_id = ? AND revoked_at IS NULL
+      `).bind(nowIso, user.id),
+      env.DB.prepare(`
+        DELETE FROM password_resets
+        WHERE email = ? COLLATE NOCASE
+      `).bind(email)
+    ]);
+
+    await writeAuditLog(env, request, {
+      id: user.id,
+      nickname: user.username,
+      role: "USER"
+    }, {
+      action: "PASSWORD_RESET_BY_EMAIL",
+      targetType: "USER",
+      targetId: user.id,
+      detail: { email: user.email }
+    });
+
+    return json({
+      success: true,
+      message: "비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요."
+    });
+  } catch (error) {
+    console.error("비밀번호 재설정 오류:", error);
+    return errorResponse("비밀번호 변경 중 오류가 발생했습니다.", 500);
   }
 }
 
@@ -2136,11 +2399,20 @@ async function changeMemberRole(request, env) {
         }
       });
     }
+
     await env.DB.prepare(`
       UPDATE users
       SET role = ?, updated_at = ?
       WHERE id = ?
     `).bind(newRole, new Date().toISOString(), targetId).run();
+
+    await createNotificationsForUsers(env, [targetId], {
+      category: "ROLE_CHANGE",
+      title: "회원 권한 변경 안내",
+      body: `${actor.nickname || actor.username}님에 의해 권한이 ${oldRole}에서 ${newRole}(으)로 변경되었습니다.`,
+      actorName: actor.nickname || actor.username,
+      targetGamertag: target.username
+    });
 
     await writeAuditLog(env, request, actor, {
       action: "ROLE_CHANGE",
@@ -2166,6 +2438,109 @@ async function changeMemberRole(request, env) {
   } catch (error) {
     console.error("권한 변경 오류:", error);
     return errorResponse("회원 권한 변경에 실패했습니다.", 500);
+  }
+}
+
+async function changeMemberGamertagByMasterGM(request, env) {
+  try {
+    if (!requireSameOrigin(request)) {
+      return errorResponse("잘못된 요청입니다.", 403);
+    }
+
+    const actor = await getCurrentUser(request, env);
+    if (!actor) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isMasterGM(actor)) {
+      return errorResponse("게이머태그 변경은 최초 관리자만 가능합니다.", 403);
+    }
+
+    const data = await request.json();
+    const targetId = String(data.userId || "").trim();
+    const newGamertag = String(data.gamertag ?? data.username ?? "").trim();
+
+    if (!targetId) {
+      return errorResponse("대상 회원을 선택해 주세요.");
+    }
+
+    if (!validateUsername(newGamertag)) {
+      return errorResponse("게이머태그는 공백 없이 1~20자로 입력해 주세요.");
+    }
+
+    const target = await env.DB.prepare(`
+      SELECT id, username, nickname, role
+      FROM users
+      WHERE id = ?
+      LIMIT 1
+    `).bind(targetId).first();
+
+    if (!target) {
+      return errorResponse("회원을 찾을 수 없습니다.", 404);
+    }
+
+    const oldGamertag = target.username;
+    if (oldGamertag === newGamertag) {
+      return json({
+        success: true,
+        message: "이미 동일한 게이머태그입니다.",
+        user: {
+          id: target.id,
+          username: newGamertag,
+          nickname: target.nickname || newGamertag
+        }
+      });
+    }
+
+    const duplicate = await env.DB.prepare(`
+      SELECT id
+      FROM users
+      WHERE username = ? COLLATE NOCASE
+        AND id != ?
+      LIMIT 1
+    `).bind(newGamertag, targetId).first();
+
+    if (duplicate) {
+      return errorResponse("이미 사용 중인 게이머태그입니다.", 409);
+    }
+
+    const nowIso = new Date().toISOString();
+    await env.DB.prepare(`
+      UPDATE users
+      SET username = ?, updated_at = ?
+      WHERE id = ?
+    `).bind(newGamertag, nowIso, targetId).run();
+
+    await createNotificationsForUsers(env, [targetId], {
+      category: "GAMERTAG_CHANGE",
+      title: "게이머태그 변경 안내",
+      body: `${actor.nickname || actor.username}님에 의해 게이머태그가 [${oldGamertag}]에서 [${newGamertag}](으)로 변경되었습니다.`,
+      actorName: actor.nickname || actor.username,
+      targetGamertag: newGamertag
+    });
+
+    await writeAuditLog(env, request, actor, {
+      action: "GAMERTAG_CHANGE",
+      targetType: "USER",
+      targetId,
+      detail: {
+        oldGamertag,
+        newGamertag
+      }
+    });
+
+    return json({
+      success: true,
+      message: "게이머태그가 변경되었습니다.",
+      user: {
+        id: target.id,
+        username: newGamertag,
+        nickname: target.nickname || newGamertag
+      }
+    });
+  } catch (error) {
+    console.error("게이머태그 변경 오류:", error);
+    if (error.message && error.message.includes("UNIQUE")) {
+      return errorResponse("이미 사용 중인 게이머태그입니다.", 409);
+    }
+    return errorResponse("게이머태그 변경에 실패했습니다.", 500);
   }
 }
 
@@ -2252,6 +2627,121 @@ async function changeNickname(request, env) {
       return errorResponse("이미 사용 중인 닉네임입니다.", 409);
     }
     return errorResponse("닉네임 변경에 실패했습니다.", 500);
+  }
+}
+
+async function getSiteContent(request, env) {
+  try {
+    await ensureSiteContentTable(env);
+    const user = await getCurrentUser(request, env);
+
+    const row = await env.DB.prepare(`
+      SELECT * FROM site_content WHERE id = 'HOME_MAIN' LIMIT 1
+    `).first();
+
+    return json({
+      success: true,
+      canEdit: Boolean(user && isMasterGM(user)),
+      content: {
+        id: row.id,
+        heroTitle: row.hero_title,
+        heroSubtitle: row.hero_subtitle,
+        serverIntroTitle: row.server_intro_title,
+        serverIntroBody: row.server_intro_body,
+        updatedByName: row.updated_by_name,
+        updatedAt: row.updated_at
+      }
+    });
+  } catch (error) {
+    console.error("홈 콘텐츠 조회 오류:", error);
+    return errorResponse("홈페이지 콘텐츠를 불러오지 못했습니다.", 500);
+  }
+}
+
+async function updateSiteContentByMasterGM(request, env) {
+  try {
+    if (!requireSameOrigin(request)) {
+      return errorResponse("잘못된 요청입니다.", 403);
+    }
+
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+    if (!isMasterGM(user)) {
+      return errorResponse("홈페이지 콘텐츠 및 서버 소개 수정은 최초 관리자만 가능합니다.", 403);
+    }
+
+    await ensureSiteContentTable(env);
+
+    const current = await env.DB.prepare(`
+      SELECT * FROM site_content WHERE id = 'HOME_MAIN' LIMIT 1
+    `).first();
+
+    const data = await request.json();
+    const heroTitle = String(data.heroTitle ?? current.hero_title).trim();
+    const heroSubtitle = String(data.heroSubtitle ?? current.hero_subtitle).trim();
+    const serverIntroTitle = String(data.serverIntroTitle ?? current.server_intro_title).trim();
+    const serverIntroBody = String(data.serverIntroBody ?? current.server_intro_body).trim();
+
+    if (!heroTitle || heroTitle.length > 120) {
+      return errorResponse("메인 제목은 1~120자 이내로 입력해 주세요.");
+    }
+    if (!heroSubtitle || heroSubtitle.length > 300) {
+      return errorResponse("메인 부제목은 1~300자 이내로 입력해 주세요.");
+    }
+    if (!serverIntroTitle || serverIntroTitle.length > 120) {
+      return errorResponse("서버 소개 제목은 1~120자 이내로 입력해 주세요.");
+    }
+    if (!serverIntroBody || serverIntroBody.length > 10000) {
+      return errorResponse("서버 소개 내용은 1~10,000자 이내로 입력해 주세요.");
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorName = user.nickname || user.username;
+
+    await env.DB.prepare(`
+      UPDATE site_content
+      SET
+        hero_title = ?,
+        hero_subtitle = ?,
+        server_intro_title = ?,
+        server_intro_body = ?,
+        updated_by_id = ?,
+        updated_by_name = ?,
+        updated_at = ?
+      WHERE id = 'HOME_MAIN'
+    `).bind(
+      heroTitle,
+      heroSubtitle,
+      serverIntroTitle,
+      serverIntroBody,
+      user.id,
+      actorName,
+      nowIso
+    ).run();
+
+    await writeAuditLog(env, request, user, {
+      action: "SITE_CONTENT_UPDATE",
+      targetType: "SITE_CONTENT",
+      targetId: "HOME_MAIN",
+      detail: { heroTitle, serverIntroTitle }
+    });
+
+    return json({
+      success: true,
+      message: "홈페이지 콘텐츠 및 서버 소개가 저장되었습니다.",
+      content: {
+        id: "HOME_MAIN",
+        heroTitle,
+        heroSubtitle,
+        serverIntroTitle,
+        serverIntroBody,
+        updatedByName: actorName,
+        updatedAt: nowIso
+      }
+    });
+  } catch (error) {
+    console.error("홈 콘텐츠 수정 오류:", error);
+    return errorResponse("홈페이지 콘텐츠 수정 중 오류가 발생했습니다.", 500);
   }
 }
 
@@ -2649,9 +3139,8 @@ async function claimInquiry(request, env, inquiryId) {
         return errorResponse("해당 문의 유형은 MANAGER가 담당할 수 없습니다.", 403);
       }
     }
-       
+
     if (inquiry.primary_handler_id && inquiry.primary_handler_id !== user.id) {
-      // 이미 다른 담당자가 지정된 경우 차단 (단, GM이 비상 개입하는 경우는 별도 처리 가능)
       if (!isGM(user)) {
         return errorResponse("이미 다른 담당자가 지정된 문의입니다.", 409);
       }
@@ -2686,7 +3175,7 @@ async function claimInquiry(request, env, inquiryId) {
         inquiryId
       )
       .run();
-     
+
     await writeAuditLog(env, request, user, {
       action: "INQUIRY_CLAIM",
       targetType: "INQUIRY",
@@ -3017,7 +3506,7 @@ async function listArchives(request, env) {
     return errorResponse("비공개 기록지를 불러오지 못했습니다.", 500);
   }
 }
-   
+
 async function deleteArchiveByMasterGM(request, env, archiveNumber) {
   try {
     if (!requireSameOrigin(request)) {
@@ -3042,7 +3531,6 @@ async function deleteArchiveByMasterGM(request, env, archiveNumber) {
       return errorResponse("삭제할 기록지를 찾을 수 없습니다.", 404);
     }
 
-    // R2 첨부 이미지 파일 함께 삭제
     if (env.INQUIRY_BUCKET) {
       try {
         const urls = new Set(safeParseJson(archive.attachments_json, []));
@@ -3270,6 +3758,78 @@ async function listNotifications(request, env) {
   }
 }
 
+async function deleteSingleNotification(request, env, notificationId) {
+  try {
+    if (!requireSameOrigin(request)) {
+      return errorResponse("잘못된 요청입니다.", 403);
+    }
+
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+
+    await ensureSupportTables(env);
+
+    const existing = await env.DB.prepare(`
+      SELECT id FROM notifications WHERE id = ? AND recipient_id = ? LIMIT 1
+    `).bind(notificationId, user.id).first();
+
+    if (!existing) {
+      return errorResponse("삭제할 알림을 찾을 수 없습니다.", 404);
+    }
+
+    await env.DB.prepare(`
+      DELETE FROM notifications WHERE id = ? AND recipient_id = ?
+    `).bind(notificationId, user.id).run();
+
+    return json({ success: true, message: "알림이 삭제되었습니다." });
+  } catch (error) {
+    console.error("알림 삭제 오류:", error);
+    return errorResponse("알림 삭제 중 오류가 발생했습니다.", 500);
+  }
+}
+
+async function deleteNotifications(request, env) {
+  try {
+    if (!requireSameOrigin(request)) {
+      return errorResponse("잘못된 요청입니다.", 403);
+    }
+
+    const user = await getCurrentUser(request, env);
+    if (!user) return errorResponse("로그인이 필요합니다.", 401);
+
+    await ensureSupportTables(env);
+
+    const url = new URL(request.url);
+    let bodyData = {};
+    try {
+      bodyData = await request.json();
+    } catch {
+      bodyData = {};
+    }
+
+    if (bodyData.all === true || url.searchParams.get("all") === "1") {
+      await env.DB.prepare(`
+        DELETE FROM notifications WHERE recipient_id = ?
+      `).bind(user.id).run();
+      return json({ success: true, message: "모든 알림이 삭제되었습니다." });
+    }
+
+    const id = String(bodyData.id || url.searchParams.get("id") || "").trim();
+    if (!id) {
+      return errorResponse("삭제할 알림 ID 또는 전체 삭제 옵션을 지정해 주세요.");
+    }
+
+    await env.DB.prepare(`
+      DELETE FROM notifications WHERE id = ? AND recipient_id = ?
+    `).bind(id, user.id).run();
+
+    return json({ success: true, message: "알림이 삭제되었습니다." });
+  } catch (error) {
+    console.error("알림 일괄 삭제 오류:", error);
+    return errorResponse("알림 삭제 중 오류가 발생했습니다.", 500);
+  }
+}
+
 async function markNotificationRead(request, env) {
   try {
     if (!requireSameOrigin(request)) {
@@ -3433,7 +3993,6 @@ async function getInquiryAttachment(request, env, rawKey) {
       return errorResponse("첨부 이미지를 찾을 수 없습니다.", 404);
     }
 
-    // 보안 열람 권한 검증: GM(또는 최초관리자), MANAGER, 또는 본인 업로드 파일만 허용
     const uploaderId = object.customMetadata?.uploaderId;
     const isStaff = isGM(user) || isManager(user);
     if (!isStaff && uploaderId && uploaderId !== user.id) {
