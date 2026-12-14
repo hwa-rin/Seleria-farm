@@ -6,7 +6,7 @@
 const SESSION_COOKIE = "seleria_session";
 const SESSION_DURATION = 30 * 24 * 60 * 60;
 const MASTER_GM_USER_ID = "4ad83469-0610-49a9-892a-3d95660e5e25";
-const MASTER_GM_USERNAME = "hwarin1824";
+const MASTER_GM_USERNAME = "GM";
 
 const ROLES = ["GM", "MANAGER", "GUIDE", "USER"];
 
@@ -1242,7 +1242,7 @@ async function markStaffGuideRead(request, env, guideId) {
 async function listAuditLogsByMasterGM(request, env) {
   try {
     const user = await getCurrentUser(request, env);
-    if (!user || !isMasterGM(user)) return errorResponse("최초 관리자(HWARIN1824) 전용 기능입니다.", 403);
+    if (!user || !isMasterGM(user)) return errorResponse("최초 관리자(GM) 전용 기능입니다.", 403);
     await ensureSupportTables(env);
     const rows = await env.DB.prepare(`SELECT * FROM audit_logs ORDER BY datetime(created_at) DESC LIMIT 300`).all();
     return json({
@@ -1267,7 +1267,7 @@ async function deleteAuditLogByMasterGM(request, env, logId) {
   try {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
-    if (!user || !isMasterGM(user)) return errorResponse("최초 관리자(HWARIN1824) 전용 기능입니다.", 403);
+    if (!user || !isMasterGM(user)) return errorResponse("최초 관리자(GM) 전용 기능입니다.", 403);
     await ensureSupportTables(env);
 
     if (logId === "ALL") await env.DB.prepare(`DELETE FROM audit_logs`).run();
@@ -1283,7 +1283,7 @@ async function deleteInquiryByMasterGM(request, env, inquiryId) {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const user = await getCurrentUser(request, env);
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
-    if (!isMasterGM(user)) return errorResponse("문의 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
+    if (!isMasterGM(user)) return errorResponse("문의 삭제는 최초 관리자(GM)만 수행할 수 있습니다.", 403);
 
     await ensureSupportTables(env);
     const inquiry = await env.DB.prepare(`SELECT * FROM inquiries WHERE id = ? LIMIT 1`).bind(inquiryId).first();
@@ -2549,7 +2549,7 @@ async function deleteMemberByMasterGM(request, env, targetUserId) {
     if (!requireSameOrigin(request)) return errorResponse("잘못된 요청입니다.", 403);
     const actor = await getCurrentUser(request, env);
     if (!actor) return errorResponse("로그인이 필요합니다.", 401);
-    if (!isMasterGM(actor)) return errorResponse("회원 정보 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
+    if (!isMasterGM(actor)) return errorResponse("회원 정보 삭제는 최초 관리자(GM)만 수행할 수 있습니다.", 403);
 
     const targetId = String(targetUserId || "").trim();
     const target = await env.DB.prepare(`SELECT id, username, nickname, role FROM users WHERE id = ? LIMIT 1`).bind(targetId).first();
@@ -3517,7 +3517,7 @@ async function deleteArchiveByMasterGM(request, env, archiveNumber) {
     if (!user) return errorResponse("로그인이 필요합니다.", 401);
 
     if (!isMasterGM(user)) {
-      return errorResponse("비공개 기록지 삭제는 최초 관리자(HWARIN1824)만 수행할 수 있습니다.", 403);
+      return errorResponse("비공개 기록지 삭제는 최초 관리자(GM)만 수행할 수 있습니다.", 403);
     }
 
     await ensureSupportTables(env);
