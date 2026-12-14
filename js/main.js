@@ -185,7 +185,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   bindEvents();
   await restoreSession();
   await loadSiteContent();
-}
 });
 
 function isMasterUser(user = window.currentUser) {
