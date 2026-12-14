@@ -586,7 +586,7 @@ async function loadSiteContent() {
       cachedSiteContent = {
         heroEyebrow: res.content.heroEyebrow || cachedSiteContent.heroEyebrow,
         heroTitle: res.content.heroTitle || 'SELERIA',
-        heroSubtitle: res.content.heroSubtitle || cachedSiteContent.heroSubtitle,
+        heroSubtitle: 'FARM',
         heroDescription: res.content.heroDescription || cachedSiteContent.heroDescription,
         serverIntroTitle: res.content.serverIntroTitle || cachedSiteContent.serverIntroTitle,
         serverIntroLead: res.content.serverIntroLead || cachedSiteContent.serverIntroLead,
@@ -612,9 +612,12 @@ function renderSiteContentDisplay() {
     ? 'SELERIA'
     : cachedSiteContent.heroTitle;
 
+  const forcedSubtitle = 'FARM';
+  cachedSiteContent.heroSubtitle = forcedSubtitle;
+
   if (hE) hE.textContent = cachedSiteContent.heroEyebrow;
   if (hT) hT.textContent = displayHeroTitle;
-  if (hS) hS.textContent = cachedSiteContent.heroSubtitle;
+  if (hS) hS.textContent = forcedSubtitle;
   if (hD) hD.innerHTML = escapeHtml(cachedSiteContent.heroDescription).replace(/\n/g, '<br />');
   if (iT) iT.textContent = cachedSiteContent.serverIntroTitle;
   if (iL) iL.textContent = cachedSiteContent.serverIntroLead;
