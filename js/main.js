@@ -85,6 +85,19 @@ let currentDrawerType = 'ALL';
 let cachedInquiries = [];
 let notificationTimer = null;
 
+// 비밀번호 찾기 상태
+let resetEmailVerified = false;
+let resetVerifiedEmail = '';
+
+// 홈페이지 콘텐츠 & 서버 소개 상태
+let cachedSiteContent = {
+  heroTitle: '셀레리아 팜 (SELERIA FARM)',
+  heroSubtitle: '함께 가꾸고 소통하는 셀레리아 팜 서버에 오신 것을 환영합니다.',
+  serverIntroTitle: '서버 소개',
+  serverIntroBody: '셀레리아 팜 서버의 주요 콘텐츠와 운영 안내를 확인해 보세요.'
+};
+let isEditingSiteContent = false;
+
 const elements = {
   themeToggle: document.getElementById('themeToggle'),
   menuToggle: document.getElementById('menuToggle'),
@@ -160,9 +173,18 @@ const elements = {
 
 document.addEventListener('DOMContentLoaded', async () => {
   initTheme();
+  ensurePasswordResetUI();
+  ensureSiteContentUI();
+  ensureNotificationClearAllUI();
   bindEvents();
   await restoreSession();
+  await loadSiteContent();
 });
+
+function isMasterUser(user = window.currentUser) {
+  if (!user) return false;
+  return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'hwarin1824';
+}
 
 function initTheme() {
   const savedTheme = localStorage.getItem('seleria_theme') || 'dark';
@@ -207,6 +229,387 @@ function setMobileNavOpen(open) {
   if (!elements.mainNav) return;
   elements.mainNav.classList.toggle('active', Boolean(open));
   elements.menuToggle?.setAttribute('aria-expanded', String(Boolean(open)));
+}
+
+/* =========================
+   비밀번호 찾기 UI (가입 이메일 자동 인증번호 발송)
+========================= */
+function ensurePasswordResetUI() {
+  if (!elements.loginForm || document.getElementById('openPasswordResetBtn')) return;
+
+  const triggerWrap = document.createElement('div');
+  triggerWrap.style.cssText = 'margin-top:10px;text-align:center;';
+  triggerWrap.innerHTML = `
+    <button type="button" id="openPasswordResetBtn" style="background:transparent;border:0;color:var(--accent);font-size:0.82rem;text-decoration:underline;cursor:pointer;">
+      비밀번호 찾기 (가입 메일 인증)
+    </button>
+  `;
+  elements.loginForm.appendChild(triggerWrap);
+
+  const resetForm = document.createElement('form');
+  resetForm.id = 'passwordResetForm';
+  resetForm.hidden = true;
+  resetForm.style.cssText = 'display:flex;flex-direction:column;gap:10px;margin-top:6px;';
+  resetForm.innerHTML = `
+    <div style="display:flex;gap:6px;">
+      <input type="email" id="resetEmailInput" placeholder="회원가입 시 등록한 이메일" required style="flex:1;padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+      <button type="button" id="sendResetCodeBtn" class="notice-cat-btn" style="white-space:nowrap;">인증번호 발송</button>
+    </div>
+    <div id="resetCodeVerifyRow" style="display:none;gap:6px;">
+      <input type="text" id="resetCodeInput" maxlength="6" placeholder="인증번호 6자리" style="flex:1;padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+      <button type="button" id="verifyResetCodeBtn" class="notice-cat-btn" style="white-space:nowrap;">번호 확인</button>
+    </div>
+    <div id="resetNewPwRow" style="display:none;flex-direction:column;gap:8px;">
+      <input type="password" id="resetNewPasswordInput" placeholder="새 비밀번호 (8자 이상)" style="padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+      <input type="password" id="resetNewPasswordConfirmInput" placeholder="새 비밀번호 확인" style="padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+      <button type="submit" id="submitPasswordResetBtn" class="submit-button">비밀번호 변경하기</button>
+    </div>
+    <p id="passwordResetMessage" style="font-size:0.8rem;min-height:18px;color:var(--accent);"></p>
+    <button type="button" id="backToLoginFromResetBtn" style="background:transparent;border:0;color:var(--text-muted);font-size:0.8rem;cursor:pointer;">← 로그인 화면으로 돌아가기</button>
+  `;
+
+  elements.loginForm.parentElement?.insertBefore(resetForm, elements.loginForm.nextSibling);
+
+  document.getElementById('openPasswordResetBtn')?.addEventListener('click', () => {
+    resetPasswordResetFlow();
+    if (elements.loginForm) elements.loginForm.hidden = true;
+    resetForm.hidden = false;
+    if (elements.authModalTitle) elements.authModalTitle.textContent = 'FIND PASSWORD';
+    if (elements.authModalDesc) elements.authModalDesc.textContent = '가입된 이메일로 인증번호를 받아 비밀번호를 재설정합니다.';
+  });
+
+  document.getElementById('backToLoginFromResetBtn')?.addEventListener('click', () => {
+    resetForm.hidden = true;
+    if (elements.loginForm) elements.loginForm.hidden = false;
+    if (elements.authModalTitle) elements.authModalTitle.textContent = 'LOGIN';
+    if (elements.authModalDesc) elements.authModalDesc.textContent = '셀레리아팜 계정으로 로그인하세요.';
+  });
+
+  document.getElementById('resetCodeInput')?.addEventListener('input', (e) => {
+    e.target.value = e.target.value.replace(/[^0-9]/g, '');
+  });
+
+  document.getElementById('sendResetCodeBtn')?.addEventListener('click', handleSendPasswordResetCode);
+  document.getElementById('verifyResetCodeBtn')?.addEventListener('click', handleVerifyPasswordResetCode);
+  resetForm.addEventListener('submit', handleResetPasswordSubmit);
+}
+
+function resetPasswordResetFlow() {
+  resetEmailVerified = false;
+  resetVerifiedEmail = '';
+  const form = document.getElementById('passwordResetForm');
+  if (form) form.reset();
+
+  const emailInp = document.getElementById('resetEmailInput');
+  const sendBtn = document.getElementById('sendResetCodeBtn');
+  const codeRow = document.getElementById('resetCodeVerifyRow');
+  const codeInp = document.getElementById('resetCodeInput');
+  const verifyBtn = document.getElementById('verifyResetCodeBtn');
+  const pwRow = document.getElementById('resetNewPwRow');
+  const msgEl = document.getElementById('passwordResetMessage');
+
+  if (emailInp) emailInp.readOnly = false;
+  if (sendBtn) {
+    sendBtn.disabled = false;
+    sendBtn.textContent = '인증번호 발송';
+  }
+  if (codeRow) codeRow.style.display = 'none';
+  if (codeInp) codeInp.readOnly = false;
+  if (verifyBtn) {
+    verifyBtn.disabled = false;
+    verifyBtn.textContent = '번호 확인';
+  }
+  if (pwRow) pwRow.style.display = 'none';
+  if (msgEl) msgEl.textContent = '';
+}
+
+async function handleSendPasswordResetCode() {
+  const emailInp = document.getElementById('resetEmailInput');
+  const sendBtn = document.getElementById('sendResetCodeBtn');
+  const codeRow = document.getElementById('resetCodeVerifyRow');
+  const msgEl = document.getElementById('passwordResetMessage');
+  const email = emailInp?.value.trim() || '';
+
+  if (!email || !email.includes('@')) {
+    if (msgEl) msgEl.textContent = '회원가입 시 사용한 이메일 주소를 입력해 주세요.';
+    return;
+  }
+
+  if (sendBtn) {
+    sendBtn.disabled = true;
+    sendBtn.textContent = '발송 중...';
+  }
+
+  try {
+    const res = await apiRequest('/password-reset/send-code', {
+      method: 'POST',
+      body: JSON.stringify({ email })
+    });
+    if (msgEl) msgEl.textContent = res.message || '가입된 메일 주소로 인증번호를 발송했습니다.';
+    if (codeRow) codeRow.style.display = 'flex';
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.textContent = '재발송';
+    }
+  } catch (err) {
+    if (msgEl) msgEl.textContent = err.message;
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.textContent = '인증번호 발송';
+    }
+  }
+}
+
+async function handleVerifyPasswordResetCode() {
+  const emailInp = document.getElementById('resetEmailInput');
+  const codeInp = document.getElementById('resetCodeInput');
+  const verifyBtn = document.getElementById('verifyResetCodeBtn');
+  const pwRow = document.getElementById('resetNewPwRow');
+  const msgEl = document.getElementById('passwordResetMessage');
+
+  const email = emailInp?.value.trim() || '';
+  const code = codeInp?.value.trim() || '';
+
+  if (!/^\d{6}$/.test(code)) {
+    if (msgEl) msgEl.textContent = '6자리 인증번호를 입력해 주세요.';
+    return;
+  }
+
+  if (verifyBtn) {
+    verifyBtn.disabled = true;
+    verifyBtn.textContent = '확인 중...';
+  }
+
+  try {
+    const res = await apiRequest('/password-reset/verify-code', {
+      method: 'POST',
+      body: JSON.stringify({ email, code })
+    });
+    resetEmailVerified = true;
+    resetVerifiedEmail = email;
+    if (emailInp) emailInp.readOnly = true;
+    if (codeInp) codeInp.readOnly = true;
+    if (verifyBtn) verifyBtn.textContent = '확인됨';
+    if (pwRow) pwRow.style.display = 'flex';
+    if (msgEl) msgEl.textContent = res.message || '인증이 완료되었습니다. 새 비밀번호를 입력해 주세요.';
+  } catch (err) {
+    if (msgEl) msgEl.textContent = err.message;
+    if (verifyBtn) {
+      verifyBtn.disabled = false;
+      verifyBtn.textContent = '번호 확인';
+    }
+  }
+}
+
+async function handleResetPasswordSubmit(e) {
+  e.preventDefault();
+  const msgEl = document.getElementById('passwordResetMessage');
+  const newPassword = document.getElementById('resetNewPasswordInput')?.value || '';
+  const passwordConfirm = document.getElementById('resetNewPasswordConfirmInput')?.value || '';
+
+  if (!resetEmailVerified || !resetVerifiedEmail) {
+    if (msgEl) msgEl.textContent = '이메일 인증번호 확인을 먼저 완료해 주세요.';
+    return;
+  }
+
+  if (newPassword.length < 8) {
+    if (msgEl) msgEl.textContent = '새 비밀번호는 8자 이상 입력해 주세요.';
+    return;
+  }
+
+  if (newPassword !== passwordConfirm) {
+    if (msgEl) msgEl.textContent = '새 비밀번호 확인이 일치하지 않습니다.';
+    return;
+  }
+
+  try {
+    const res = await apiRequest('/password-reset/reset', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: resetVerifiedEmail,
+        newPassword,
+        passwordConfirm
+      })
+    });
+
+    const resetForm = document.getElementById('passwordResetForm');
+    if (resetForm) resetForm.hidden = true;
+    if (elements.loginForm) elements.loginForm.hidden = false;
+    if (elements.authModalTitle) elements.authModalTitle.textContent = 'LOGIN';
+    if (elements.authModalDesc) elements.authModalDesc.textContent = '셀레리아팜 계정으로 로그인하세요.';
+    setMessage(elements.loginMessage, res.message || '비밀번호가 변경되었습니다. 다시 로그인해 주세요.', 'success');
+  } catch (err) {
+    if (msgEl) msgEl.textContent = err.message;
+  }
+}
+
+/* =========================
+   최초관리자 전용 홈페이지 콘텐츠 & 서버 소개 수정 UI
+========================= */
+function ensureSiteContentUI() {
+  const homeView = document.getElementById('view-home');
+  if (!homeView || document.getElementById('masterSiteContentBox')) return;
+
+  const box = document.createElement('section');
+  box.id = 'masterSiteContentBox';
+  box.style.cssText = 'max-width:960px;margin:1.5rem auto 2rem;padding:1.5rem;border-radius:16px;background:var(--surface-elevated);border:1px solid var(--card-border);';
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:0.75rem;">
+      <div>
+        <span style="font-size:0.74rem;font-weight:700;color:var(--accent);">SERVER OVERVIEW · 서버 소개</span>
+        <h2 id="siteIntroTitleDisplay" style="margin:4px 0 0;font-size:1.25rem;color:var(--text-main);"></h2>
+      </div>
+      <button type="button" id="editSiteContentBtn" class="notice-cat-btn" hidden>홈/서버 소개 수정 (최초관리자)</button>
+    </div>
+    <p id="siteHeroTitleDisplay" style="font-size:0.96rem;font-weight:700;color:var(--accent);margin:0 0 4px;"></p>
+    <p id="siteHeroSubtitleDisplay" style="font-size:0.86rem;color:var(--text-muted);margin:0 0 10px;"></p>
+    <div id="siteIntroBodyDisplay" style="font-size:0.92rem;color:var(--text-sub);line-height:1.7;white-space:pre-wrap;"></div>
+
+    <div id="siteContentEditorPanel" hidden style="margin-top:14px;padding-top:14px;border-top:1px solid var(--card-border);display:flex;flex-direction:column;gap:10px;">
+      <label style="font-size:0.8rem;color:var(--text-sub);">홈 메인 제목 (한글)</label>
+      <input type="text" id="editHeroTitleInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+
+      <label style="font-size:0.8rem;color:var(--text-sub);">홈 메인 부제목 (한글)</label>
+      <input type="text" id="editHeroSubtitleInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+
+      <label style="font-size:0.8rem;color:var(--text-sub);">서버 소개 제목</label>
+      <input type="text" id="editServerIntroTitleInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+
+      <label style="font-size:0.8rem;color:var(--text-sub);">서버 소개 본문</label>
+      <textarea id="editServerIntroBodyInput" rows="5" style="padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);"></textarea>
+
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button type="button" id="cancelSiteContentBtn" class="notice-cat-btn">취소</button>
+        <button type="button" id="saveSiteContentBtn" class="submit-button" style="margin-top:0;padding:8px 18px;">저장하기</button>
+      </div>
+    </div>
+  `;
+
+  homeView.insertBefore(box, homeView.firstChild);
+
+  document.getElementById('editSiteContentBtn')?.addEventListener('click', () => {
+    if (!isMasterUser()) return;
+    isEditingSiteContent = !isEditingSiteContent;
+    const panel = document.getElementById('siteContentEditorPanel');
+    if (panel) panel.hidden = !isEditingSiteContent;
+    if (isEditingSiteContent) {
+      const hT = document.getElementById('editHeroTitleInput');
+      const hS = document.getElementById('editHeroSubtitleInput');
+      const iT = document.getElementById('editServerIntroTitleInput');
+      const iB = document.getElementById('editServerIntroBodyInput');
+      if (hT) hT.value = cachedSiteContent.heroTitle;
+      if (hS) hS.value = cachedSiteContent.heroSubtitle;
+      if (iT) iT.value = cachedSiteContent.serverIntroTitle;
+      if (iB) iB.value = cachedSiteContent.serverIntroBody;
+    }
+  });
+
+  document.getElementById('cancelSiteContentBtn')?.addEventListener('click', () => {
+    isEditingSiteContent = false;
+    const panel = document.getElementById('siteContentEditorPanel');
+    if (panel) panel.hidden = true;
+  });
+
+  document.getElementById('saveSiteContentBtn')?.addEventListener('click', handleSaveSiteContent);
+}
+
+async function loadSiteContent() {
+  try {
+    const res = await apiRequest('/site-content', { method: 'GET' });
+    if (res.content) {
+      cachedSiteContent = {
+        heroTitle: res.content.heroTitle || cachedSiteContent.heroTitle,
+        heroSubtitle: res.content.heroSubtitle || cachedSiteContent.heroSubtitle,
+        serverIntroTitle: res.content.serverIntroTitle || cachedSiteContent.serverIntroTitle,
+        serverIntroBody: res.content.serverIntroBody || cachedSiteContent.serverIntroBody
+      };
+    }
+  } catch {}
+  renderSiteContentDisplay();
+}
+
+function renderSiteContentDisplay() {
+  const hT = document.getElementById('siteHeroTitleDisplay');
+  const hS = document.getElementById('siteHeroSubtitleDisplay');
+  const iT = document.getElementById('siteIntroTitleDisplay');
+  const iB = document.getElementById('siteIntroBodyDisplay');
+  const editBtn = document.getElementById('editSiteContentBtn');
+
+  if (hT) hT.textContent = cachedSiteContent.heroTitle;
+  if (hS) hS.textContent = cachedSiteContent.heroSubtitle;
+  if (iT) iT.textContent = cachedSiteContent.serverIntroTitle;
+  if (iB) iB.textContent = cachedSiteContent.serverIntroBody;
+
+  if (editBtn) {
+    editBtn.hidden = !isMasterUser();
+  }
+  if (!isMasterUser()) {
+    isEditingSiteContent = false;
+    const panel = document.getElementById('siteContentEditorPanel');
+    if (panel) panel.hidden = true;
+  }
+}
+
+async function handleSaveSiteContent() {
+  if (!isMasterUser()) return;
+  const heroTitle = document.getElementById('editHeroTitleInput')?.value.trim() || '';
+  const heroSubtitle = document.getElementById('editHeroSubtitleInput')?.value.trim() || '';
+  const serverIntroTitle = document.getElementById('editServerIntroTitleInput')?.value.trim() || '';
+  const serverIntroBody = document.getElementById('editServerIntroBodyInput')?.value.trim() || '';
+
+  try {
+    const res = await apiRequest('/site-content', {
+      method: 'PUT',
+      body: JSON.stringify({
+        heroTitle,
+        heroSubtitle,
+        serverIntroTitle,
+        serverIntroBody
+      })
+    });
+    if (res.content) {
+      cachedSiteContent = {
+        heroTitle: res.content.heroTitle,
+        heroSubtitle: res.content.heroSubtitle,
+        serverIntroTitle: res.content.serverIntroTitle,
+        serverIntroBody: res.content.serverIntroBody
+      };
+    }
+    isEditingSiteContent = false;
+    const panel = document.getElementById('siteContentEditorPanel');
+    if (panel) panel.hidden = true;
+    renderSiteContentDisplay();
+    alert(res.message || '홈페이지 콘텐츠 및 서버 소개가 저장되었습니다.');
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+/* =========================
+   알림 전체 삭제 버튼 추가
+========================= */
+function ensureNotificationClearAllUI() {
+  if (!elements.markAllReadBtn || document.getElementById('clearAllNotificationsBtn')) return;
+  const clearAllBtn = document.createElement('button');
+  clearAllBtn.type = 'button';
+  clearAllBtn.id = 'clearAllNotificationsBtn';
+  clearAllBtn.textContent = '전체삭제';
+  clearAllBtn.style.cssText = 'margin-left:6px;padding:3px 8px;border-radius:6px;border:1px solid var(--danger);background:transparent;color:var(--danger);font-size:0.72rem;cursor:pointer;';
+  clearAllBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (!window.currentUser) return;
+    if (!confirm('모든 알림을 삭제하시겠습니까?')) return;
+    try {
+      await apiRequest('/notifications?all=1', {
+        method: 'DELETE',
+        body: JSON.stringify({ all: true })
+      });
+      await fetchNotifications();
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+  elements.markAllReadBtn.parentElement?.appendChild(clearAllBtn);
 }
 
 function bindEvents() {
@@ -493,13 +896,30 @@ async function fetchNotifications() {
 
     elements.notificationList.innerHTML = items
       .map((n) => `
-        <div class="notification-item ${n.isRead ? 'is-read' : 'is-unread'}" data-id="${escapeHtml(n.id)}" data-inquiry-id="${escapeHtml(n.inquiryId || '')}" data-category="${escapeHtml(n.category || '')}">
+        <div class="notification-item ${n.isRead ? 'is-read' : 'is-unread'}" data-id="${escapeHtml(n.id)}" data-inquiry-id="${escapeHtml(n.inquiryId || '')}" data-category="${escapeHtml(n.category || '')}" style="position:relative;padding-right:28px;">
+          <button type="button" class="delete-single-notif-btn" data-delete-notif-id="${escapeHtml(n.id)}" title="알림 삭제" style="position:absolute;top:8px;right:8px;border:0;background:transparent;color:var(--text-muted);font-size:0.9rem;cursor:pointer;">×</button>
           <strong>${escapeHtml(n.title)}</strong>
           <p>${escapeHtml(n.body)}</p>
           <small>${formatDate(n.createdAt)}</small>
         </div>
       `)
       .join('');
+
+    elements.notificationList.querySelectorAll('.delete-single-notif-btn').forEach((delBtn) => {
+      delBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const targetId = delBtn.dataset.deleteNotifId;
+        if (!targetId) return;
+        try {
+          await apiRequest(`/notifications/${encodeURIComponent(targetId)}`, {
+            method: 'DELETE'
+          });
+          await fetchNotifications();
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+    });
 
     elements.notificationList.querySelectorAll('.notification-item').forEach((el) => {
       el.addEventListener('click', async () => {
@@ -520,6 +940,8 @@ async function fetchNotifications() {
           window.switchSpaView('notices', true);
         } else if (category === 'NEW_EVENT' && typeof window.switchSpaView === 'function') {
           window.switchSpaView('events', true);
+        } else if (category === 'ROLE_CHANGE' || category === 'GAMERTAG_CHANGE') {
+          openProfileSidebar();
         } else if (typeof window.switchSpaView === 'function') {
           window.switchSpaView('support', true);
         }
@@ -572,6 +994,9 @@ async function handleEnableBrowserPush() {
 function openAuthModal(defaultTab = 'login') {
   setMobileNavOpen(false);
   resetRegisterVerification();
+  resetPasswordResetFlow();
+  const resetForm = document.getElementById('passwordResetForm');
+  if (resetForm) resetForm.hidden = true;
   switchAuthTab(defaultTab);
   elements.authModalOverlay?.classList.add('active');
 }
@@ -588,6 +1013,8 @@ function switchAuthTab(tabName) {
   });
 
   const isLogin = tabName === 'login';
+  const resetForm = document.getElementById('passwordResetForm');
+  if (resetForm) resetForm.hidden = true;
   if (elements.loginForm) elements.loginForm.hidden = !isLogin;
   if (elements.registerForm) elements.registerForm.hidden = isLogin;
 
@@ -800,6 +1227,7 @@ async function restoreSession() {
   }
 
   updateAuthUI();
+  renderSiteContentDisplay();
 
   if (window.currentUser) {
     startNotificationPolling();
@@ -820,6 +1248,7 @@ async function handleLogout() {
   closeNotificationDropdown();
   closeProfileSidebar();
   updateAuthUI();
+  renderSiteContentDisplay();
   if (elements.inquiryDrawerList) {
     elements.inquiryDrawerList.innerHTML = '<div class="empty-state">로그인 후 접근 가능한 문의 목록을 확인할 수 있습니다.</div>';
   }
@@ -849,7 +1278,7 @@ window.updateAuthUI = function updateAuthUI() {
 
   const displayNick = user.nickname || user.username;
   const role = String(user.role || 'USER').toUpperCase();
-  const isGMOrMaster = role === 'GM' || Boolean(user.isMasterGM);
+  const isGMOrMaster = role === 'GM' || isMasterUser(user);
 
   if (navGuideMenu) {
     navGuideMenu.hidden = !(role === 'GUIDE' || role === 'MANAGER' || isGMOrMaster);
@@ -938,7 +1367,7 @@ function renderMemberList(users) {
     return;
   }
 
-  const isMaster = Boolean(window.currentUser?.isMasterGM) || String(window.currentUser?.username || '').toLowerCase() === 'hwarin1824';
+  const isMaster = isMasterUser();
 
   elements.memberListContainer.innerHTML = users
     .map((user) => {
@@ -947,12 +1376,22 @@ function renderMemberList(users) {
         ? `<button type="button" class="delete-member-btn" style="border-color:var(--danger);color:var(--danger);">삭제</button>`
         : '';
 
+      const gamertagEditHtml = isMaster
+        ? `
+          <div class="member-gamertag-area" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+            <input type="text" class="edit-gamertag-input" value="${escapeHtml(user.username)}" placeholder="새 게이머태그" style="padding:5px 9px;border-radius:6px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);font-size:0.8rem;max-width:170px;" />
+            <button type="button" class="save-gamertag-btn" style="padding:5px 10px;border-radius:6px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-size:0.78rem;cursor:pointer;">게이머태그 저장</button>
+          </div>
+        `
+        : '';
+
       return `
         <div class="member-card" data-user-id="${escapeHtml(String(user.id))}" data-user-name="${escapeHtml(user.nickname || user.username)}">
           <div class="member-card-info">
             <strong>${escapeHtml(user.nickname || user.username)}</strong>
-            <p>게이머태그: ${escapeHtml(user.username)}</p>
+            <p class="member-gamertag-text">게이머태그: ${escapeHtml(user.username)}</p>
             <small>가입일: ${formatDate(user.createdAt || user.created_at)}</small>
+            ${gamertagEditHtml}
           </div>
           <div class="member-role-area">
             <select aria-label="회원 등급 선택" ${user.isMasterGM ? 'disabled' : ''}>
@@ -968,6 +1407,37 @@ function renderMemberList(users) {
       `;
     })
     .join('');
+
+  elements.memberListContainer.querySelectorAll('.save-gamertag-btn').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      if (!isMasterUser()) return;
+      const card = e.target.closest('.member-card');
+      const userId = card?.dataset.userId;
+      const tagInput = card?.querySelector('.edit-gamertag-input');
+      const newGamertag = tagInput?.value.trim() || '';
+      if (!userId || !newGamertag) return;
+
+      btn.disabled = true;
+      try {
+        const res = await apiRequest('/admin/members/gamertag', {
+          method: 'POST',
+          body: JSON.stringify({ userId, gamertag: newGamertag })
+        });
+        const updatedTag = res.user?.username || newGamertag;
+        const tagLabel = card?.querySelector('.member-gamertag-text');
+        if (tagLabel) tagLabel.textContent = `게이머태그: ${updatedTag}`;
+        if (window.currentUser && window.currentUser.id === userId) {
+          window.currentUser.username = updatedTag;
+          window.updateAuthUI();
+        }
+        setMessage(elements.memberModalMessage, res.message || '게이머태그가 변경되었습니다.', 'success');
+      } catch (err) {
+        setMessage(elements.memberModalMessage, err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
 
   elements.memberListContainer.querySelectorAll('.save-role-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
@@ -1110,7 +1580,7 @@ async function refreshFloatingChatPopup(initialRender = false) {
     const item = dRes.inquiry;
     const msgs = Array.isArray(mRes.messages) ? mRes.messages : [];
     const role = String(window.currentUser?.role || '').toUpperCase();
-    const isMaster = Boolean(window.currentUser?.isMasterGM) || String(window.currentUser?.username || '').toLowerCase() === 'hwarin1824';
+    const isMaster = isMasterUser();
     const isGM = role === 'GM' || isMaster;
     const isStaff = role === 'MANAGER' || isGM;
 
