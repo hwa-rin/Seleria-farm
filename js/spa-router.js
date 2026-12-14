@@ -74,8 +74,10 @@
   };
 
   async function syncActiveSpaView() {
-    if (activeView === 'home') await renderHomeNoticePreview();
-    else if (activeView === 'notices') await renderRichCafeBoard('notice', 'spaNoticeRoot');
+    if (activeView === 'home') {
+      if (typeof loadSiteContent === 'function') await loadSiteContent();
+      await renderHomeNoticePreview();
+    } else if (activeView === 'notices') await renderRichCafeBoard('notice', 'spaNoticeRoot');
     else if (activeView === 'events') await renderRichCafeBoard('event', 'spaEventRoot');
     else if (activeView === 'community') await renderRichCafeBoard('community', 'spaCommunityRoot');
     else if (activeView === 'support') await renderSpaSupport('spaSupportRoot');
