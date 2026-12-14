@@ -53,18 +53,61 @@
     <div id="view-home">
       <section class="hero-section">
         <div class="hero-content">
-          <p class="hero-eyebrow">MINECRAFT BEDROCK · LIFE &amp; ADVENTURE SERVER</p>
+          <p class="hero-eyebrow" id="homeHeroEyebrow">MINECRAFT BEDROCK · LIFE &amp; ADVENTURE SERVER</p>
           <div class="celestial-circle">
             <div class="diamond-icon"></div>
-            <h1 class="hero-title">SELERIA</h1>
-            <p class="hero-subtitle">FARM</p>
+            <h1 class="hero-title" id="homeHeroTitle">SELERIA</h1>
+            <p class="hero-subtitle" id="homeHeroSubtitle">FARM</p>
             <div class="divider-line"><span></span></div>
-            <p class="hero-description">
+            <p class="hero-description" id="homeHeroDescription">
               사계절이 흐르는 별빛 농장에서<br />
               나만의 이야기와 모험을 시작하세요.
             </p>
           </div>
           <a href="#guide" data-spa-view="guide" class="hero-button">EXPLORE GUIDE</a>
+        </div>
+      </section>
+
+      <!-- 홈 서버 소개 섹션 -->
+      <section class="content-section" id="homeServerIntroSection">
+        <div class="section-heading">
+          <span>SERVER OVERVIEW</span>
+          <h2 id="homeServerIntroTitle">서버 소개</h2>
+          <p id="homeServerIntroLead">사계절이 흐르는 별빛 농장 컨셉의 생활·탐험 서버입니다.</p>
+        </div>
+        <div class="content-card" style="max-width:960px;margin:0 auto;padding:1.75rem;">
+          <div style="display:flex;justify-content:flex-end;margin-bottom:0.5rem;">
+            <button type="button" id="editSiteContentBtn" class="notice-cat-btn" hidden>홈/서버 소개 수정</button>
+          </div>
+          <div id="homeServerIntroBody" style="font-size:0.95rem;color:var(--text-sub);line-height:1.8;white-space:pre-wrap;">셀레리아 팜 서버에 오신 것을 환영합니다. 계절 농사, 광물 채광, 별빛 낚시, 필드 사냥, 미식 요리 등 다양한 콘텐츠를 자유롭게 즐겨보세요.</div>
+
+          <div id="siteContentEditorPanel" hidden style="margin-top:1.25rem;padding-top:1.25rem;border-top:1px solid var(--card-border);display:flex;flex-direction:column;gap:10px;">
+            <label for="editHeroEyebrowInput" style="font-size:0.8rem;color:var(--text-sub);">상단 문구 (Eyebrow)</label>
+            <input type="text" id="editHeroEyebrowInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+
+            <label for="editHeroTitleInput" style="font-size:0.8rem;color:var(--text-sub);">메인 타이틀</label>
+            <input type="text" id="editHeroTitleInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+
+            <label for="editHeroSubtitleInput" style="font-size:0.8rem;color:var(--text-sub);">서브 타이틀</label>
+            <input type="text" id="editHeroSubtitleInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+
+            <label for="editHeroDescriptionInput" style="font-size:0.8rem;color:var(--text-sub);">히어로 설명 문구</label>
+            <textarea id="editHeroDescriptionInput" rows="2" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);"></textarea>
+
+            <label for="editServerIntroTitleInput" style="font-size:0.8rem;color:var(--text-sub);">서버 소개 제목</label>
+            <input type="text" id="editServerIntroTitleInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+
+            <label for="editServerIntroLeadInput" style="font-size:0.8rem;color:var(--text-sub);">서버 소개 요약</label>
+            <input type="text" id="editServerIntroLeadInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
+
+            <label for="editServerIntroBodyInput" style="font-size:0.8rem;color:var(--text-sub);">서버 소개 상세 본문</label>
+            <textarea id="editServerIntroBodyInput" rows="5" style="padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);"></textarea>
+
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+              <button type="button" id="cancelSiteContentBtn" class="notice-cat-btn">취소</button>
+              <button type="button" id="saveSiteContentBtn" class="submit-button" style="margin-top:0;padding:8px 18px;">저장하기</button>
+            </div>
+          </div>
         </div>
       </section>
 
