@@ -225,36 +225,55 @@ body[data-theme="light"] .celestial-circle {
 }
 
 .diamond-icon {
-  width: 20px;
-  height: 20px;
+  width: 14px;
+  height: 14px;
   background: linear-gradient(135deg, #FFFFFF 25%, var(--accent) 100%);
   transform: rotate(45deg);
-  margin-bottom: 1.3rem;
+  margin-bottom: 1.1rem;
 }
 
 body[data-theme="light"] .diamond-icon { background: linear-gradient(135deg, #F4A26E 10%, #C8602E 100%); }
 
+/* 원 안 타이틀 — 시안 감성의 우아한 세리프 스타일 */
 .hero-title {
+  font-family: 'Playfair Display', 'Cinzel', Georgia, 'Times New Roman', serif;
+  font-style: italic;
   font-weight: 700;
-  font-size: clamp(2.1rem, 6vw, 3.3rem);
-  letter-spacing: 0.14em;
-  line-height: 1.1;
+  font-size: clamp(2.5rem, 6.4vw, 3.85rem);
+  letter-spacing: 0.03em;
+  line-height: 1.08;
   background: linear-gradient(180deg, #FFFFFF 35%, var(--accent) 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
 body[data-theme="light"] .hero-title {
-  background: linear-gradient(180deg, #D9723C 15%, #B84D1E 100%);
+  background: linear-gradient(180deg, #DC7A44 10%, #B85222 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
-.hero-subtitle { font-weight: 500; font-size: 0.92rem; letter-spacing: 0.45em; margin-top: 0.55rem; color: var(--accent); }
-.divider-line { display: flex; align-items: center; justify-content: center; gap: 12px; width: 64%; margin: 1.1rem 0; color: var(--accent); font-size: 0.85rem; }
+.hero-subtitle {
+  font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-weight: 500;
+  font-size: 0.85rem;
+  letter-spacing: 0.42em;
+  margin-top: 0.55rem;
+  color: var(--accent);
+}
+
+.divider-line { display: flex; align-items: center; justify-content: center; gap: 12px; width: 58%; margin: 1.05rem 0; color: var(--accent); font-size: 0.8rem; }
 .divider-line::before { content: ''; flex: 1; height: 1px; border-bottom: 1px dashed var(--ring-border); }
 .divider-line::after, .divider-line span::before { content: '✧'; }
-.hero-description { font-size: 0.88rem; line-height: 1.75; color: var(--text-sub); }
+
+.hero-description {
+  font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif;
+  font-size: 0.84rem;
+  font-weight: 400;
+  line-height: 1.72;
+  letter-spacing: -0.01em;
+  color: var(--text-sub);
+}
 
 .hero-button {
   display: inline-block;
