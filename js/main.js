@@ -1,5 +1,5 @@
 /* =========================================================
-   SELERIA FARM — MAIN CLIENT SCRIPT (FULL REWRITE)
+  01. SELERIA FARM — MAIN CLIENT SCRIPT (FULL REWRITE)
 ========================================================= */
 
 const API_BASE_URL = '/api';
@@ -89,12 +89,15 @@ let notificationTimer = null;
 let resetEmailVerified = false;
 let resetVerifiedEmail = '';
 
-// 홈페이지 콘텐츠 & 서버 소개 상태
+// 홈 히어로 & 서버 소개 상태
 let cachedSiteContent = {
-  heroTitle: '셀레리아 팜 (SELERIA FARM)',
-  heroSubtitle: '함께 가꾸고 소통하는 셀레리아 팜 서버에 오신 것을 환영합니다.',
+  heroEyebrow: 'MINECRAFT BEDROCK · LIFE & ADVENTURE SERVER',
+  heroTitle: 'SELERIA',
+  heroSubtitle: 'FARM',
+  heroDescription: '사계절이 흐르는 별빛 농장에서\n나만의 이야기와 모험을 시작하세요.',
   serverIntroTitle: '서버 소개',
-  serverIntroBody: '셀레리아 팜 서버의 주요 콘텐츠와 운영 안내를 확인해 보세요.'
+  serverIntroLead: '사계절이 흐르는 별빛 농장 컨셉의 생활·탐험 서버입니다.',
+  serverIntroBody: '셀레리아 팜 서버에 오신 것을 환영합니다. 계절 농사, 광물 채광, 별빛 낚시, 필드 사냥, 미식 요리 등 다양한 콘텐츠를 자유롭게 즐겨보세요.'
 };
 let isEditingSiteContent = false;
 
@@ -174,7 +177,7 @@ const elements = {
 document.addEventListener('DOMContentLoaded', async () => {
   initTheme();
   ensurePasswordResetUI();
-  ensureSiteContentUI();
+  bindSiteContentEditor();
   ensureNotificationClearAllUI();
   bindEvents();
   await restoreSession();
@@ -232,7 +235,7 @@ function setMobileNavOpen(open) {
 }
 
 /* =========================
-   비밀번호 찾기 UI (가입 이메일 자동 인증번호 발송)
+  02. 비밀번호 찾기 UI (가입 이메일 자동 인증번호 발송)
 ========================= */
 function ensurePasswordResetUI() {
   if (!elements.loginForm || document.getElementById('openPasswordResetBtn')) return;
@@ -444,62 +447,30 @@ async function handleResetPasswordSubmit(e) {
 }
 
 /* =========================
-   최초관리자 전용 홈페이지 콘텐츠 & 서버 소개 수정 UI
+  03. 홈 히어로 & 서버 소개 직접 수정 연동
 ========================= */
-function ensureSiteContentUI() {
-  const homeView = document.getElementById('view-home');
-  if (!homeView || document.getElementById('masterSiteContentBox')) return;
-
-  const box = document.createElement('section');
-  box.id = 'masterSiteContentBox';
-  box.style.cssText = 'max-width:960px;margin:1.5rem auto 2rem;padding:1.5rem;border-radius:16px;background:var(--surface-elevated);border:1px solid var(--card-border);';
-  box.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:0.75rem;">
-      <div>
-        <span style="font-size:0.74rem;font-weight:700;color:var(--accent);">SERVER OVERVIEW · 서버 소개</span>
-        <h2 id="siteIntroTitleDisplay" style="margin:4px 0 0;font-size:1.25rem;color:var(--text-main);"></h2>
-      </div>
-      <button type="button" id="editSiteContentBtn" class="notice-cat-btn" hidden>홈/서버 소개 수정 (최초관리자)</button>
-    </div>
-    <p id="siteHeroTitleDisplay" style="font-size:0.96rem;font-weight:700;color:var(--accent);margin:0 0 4px;"></p>
-    <p id="siteHeroSubtitleDisplay" style="font-size:0.86rem;color:var(--text-muted);margin:0 0 10px;"></p>
-    <div id="siteIntroBodyDisplay" style="font-size:0.92rem;color:var(--text-sub);line-height:1.7;white-space:pre-wrap;"></div>
-
-    <div id="siteContentEditorPanel" hidden style="margin-top:14px;padding-top:14px;border-top:1px solid var(--card-border);display:flex;flex-direction:column;gap:10px;">
-      <label style="font-size:0.8rem;color:var(--text-sub);">홈 메인 제목 (한글)</label>
-      <input type="text" id="editHeroTitleInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
-
-      <label style="font-size:0.8rem;color:var(--text-sub);">홈 메인 부제목 (한글)</label>
-      <input type="text" id="editHeroSubtitleInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
-
-      <label style="font-size:0.8rem;color:var(--text-sub);">서버 소개 제목</label>
-      <input type="text" id="editServerIntroTitleInput" style="padding:9px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);" />
-
-      <label style="font-size:0.8rem;color:var(--text-sub);">서버 소개 본문</label>
-      <textarea id="editServerIntroBodyInput" rows="5" style="padding:10px 12px;border-radius:8px;border:1px solid var(--card-border);background:var(--input-bg);color:var(--text-main);"></textarea>
-
-      <div style="display:flex;gap:8px;justify-content:flex-end;">
-        <button type="button" id="cancelSiteContentBtn" class="notice-cat-btn">취소</button>
-        <button type="button" id="saveSiteContentBtn" class="submit-button" style="margin-top:0;padding:8px 18px;">저장하기</button>
-      </div>
-    </div>
-  `;
-
-  homeView.insertBefore(box, homeView.firstChild);
-
+function bindSiteContentEditor() {
   document.getElementById('editSiteContentBtn')?.addEventListener('click', () => {
     if (!isMasterUser()) return;
     isEditingSiteContent = !isEditingSiteContent;
     const panel = document.getElementById('siteContentEditorPanel');
     if (panel) panel.hidden = !isEditingSiteContent;
+
     if (isEditingSiteContent) {
+      const hE = document.getElementById('editHeroEyebrowInput');
       const hT = document.getElementById('editHeroTitleInput');
       const hS = document.getElementById('editHeroSubtitleInput');
+      const hD = document.getElementById('editHeroDescriptionInput');
       const iT = document.getElementById('editServerIntroTitleInput');
+      const iL = document.getElementById('editServerIntroLeadInput');
       const iB = document.getElementById('editServerIntroBodyInput');
+
+      if (hE) hE.value = cachedSiteContent.heroEyebrow;
       if (hT) hT.value = cachedSiteContent.heroTitle;
       if (hS) hS.value = cachedSiteContent.heroSubtitle;
+      if (hD) hD.value = cachedSiteContent.heroDescription;
       if (iT) iT.value = cachedSiteContent.serverIntroTitle;
+      if (iL) iL.value = cachedSiteContent.serverIntroLead;
       if (iB) iB.value = cachedSiteContent.serverIntroBody;
     }
   });
@@ -518,9 +489,12 @@ async function loadSiteContent() {
     const res = await apiRequest('/site-content', { method: 'GET' });
     if (res.content) {
       cachedSiteContent = {
+        heroEyebrow: res.content.heroEyebrow || cachedSiteContent.heroEyebrow,
         heroTitle: res.content.heroTitle || cachedSiteContent.heroTitle,
         heroSubtitle: res.content.heroSubtitle || cachedSiteContent.heroSubtitle,
+        heroDescription: res.content.heroDescription || cachedSiteContent.heroDescription,
         serverIntroTitle: res.content.serverIntroTitle || cachedSiteContent.serverIntroTitle,
+        serverIntroLead: res.content.serverIntroLead || cachedSiteContent.serverIntroLead,
         serverIntroBody: res.content.serverIntroBody || cachedSiteContent.serverIntroBody
       };
     }
@@ -529,15 +503,21 @@ async function loadSiteContent() {
 }
 
 function renderSiteContentDisplay() {
-  const hT = document.getElementById('siteHeroTitleDisplay');
-  const hS = document.getElementById('siteHeroSubtitleDisplay');
-  const iT = document.getElementById('siteIntroTitleDisplay');
-  const iB = document.getElementById('siteIntroBodyDisplay');
+  const hE = document.getElementById('homeHeroEyebrow');
+  const hT = document.getElementById('homeHeroTitle');
+  const hS = document.getElementById('homeHeroSubtitle');
+  const hD = document.getElementById('homeHeroDescription');
+  const iT = document.getElementById('homeServerIntroTitle');
+  const iL = document.getElementById('homeServerIntroLead');
+  const iB = document.getElementById('homeServerIntroBody');
   const editBtn = document.getElementById('editSiteContentBtn');
 
+  if (hE) hE.textContent = cachedSiteContent.heroEyebrow;
   if (hT) hT.textContent = cachedSiteContent.heroTitle;
   if (hS) hS.textContent = cachedSiteContent.heroSubtitle;
+  if (hD) hD.innerHTML = escapeHtml(cachedSiteContent.heroDescription).replace(/\n/g, '<br />');
   if (iT) iT.textContent = cachedSiteContent.serverIntroTitle;
+  if (iL) iL.textContent = cachedSiteContent.serverIntroLead;
   if (iB) iB.textContent = cachedSiteContent.serverIntroBody;
 
   if (editBtn) {
@@ -552,41 +532,50 @@ function renderSiteContentDisplay() {
 
 async function handleSaveSiteContent() {
   if (!isMasterUser()) return;
+  const heroEyebrow = document.getElementById('editHeroEyebrowInput')?.value.trim() || '';
   const heroTitle = document.getElementById('editHeroTitleInput')?.value.trim() || '';
   const heroSubtitle = document.getElementById('editHeroSubtitleInput')?.value.trim() || '';
+  const heroDescription = document.getElementById('editHeroDescriptionInput')?.value.trim() || '';
   const serverIntroTitle = document.getElementById('editServerIntroTitleInput')?.value.trim() || '';
+  const serverIntroLead = document.getElementById('editServerIntroLeadInput')?.value.trim() || '';
   const serverIntroBody = document.getElementById('editServerIntroBodyInput')?.value.trim() || '';
 
   try {
     const res = await apiRequest('/site-content', {
       method: 'PUT',
       body: JSON.stringify({
+        heroEyebrow,
         heroTitle,
         heroSubtitle,
+        heroDescription,
         serverIntroTitle,
+        serverIntroLead,
         serverIntroBody
       })
     });
     if (res.content) {
       cachedSiteContent = {
-        heroTitle: res.content.heroTitle,
-        heroSubtitle: res.content.heroSubtitle,
-        serverIntroTitle: res.content.serverIntroTitle,
-        serverIntroBody: res.content.serverIntroBody
+        heroEyebrow: res.content.heroEyebrow || heroEyebrow,
+        heroTitle: res.content.heroTitle || heroTitle,
+        heroSubtitle: res.content.heroSubtitle || heroSubtitle,
+        heroDescription: res.content.heroDescription || heroDescription,
+        serverIntroTitle: res.content.serverIntroTitle || serverIntroTitle,
+        serverIntroLead: res.content.serverIntroLead || serverIntroLead,
+        serverIntroBody: res.content.serverIntroBody || serverIntroBody
       };
     }
     isEditingSiteContent = false;
     const panel = document.getElementById('siteContentEditorPanel');
     if (panel) panel.hidden = true;
     renderSiteContentDisplay();
-    alert(res.message || '홈페이지 콘텐츠 및 서버 소개가 저장되었습니다.');
+    alert(res.message || '홈 및 서버 소개가 저장되었습니다.');
   } catch (err) {
     alert(err.message);
   }
 }
 
 /* =========================
-   알림 전체 삭제 버튼 추가
+  04. 알림 전체 삭제 버튼 추가
 ========================= */
 function ensureNotificationClearAllUI() {
   if (!elements.markAllReadBtn || document.getElementById('clearAllNotificationsBtn')) return;
@@ -1510,7 +1499,7 @@ function escapeHtml(str) {
 }
 
 /* =========================
-   10. FLOATING CHAT POPUP
+   05. FLOATING CHAT POPUP
 ========================= */
 let activeFloatingInquiryId = null;
 let floatingChatTimer = null;
