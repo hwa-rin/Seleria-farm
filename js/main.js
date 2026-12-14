@@ -186,7 +186,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 function isMasterUser(user = window.currentUser) {
   if (!user) return false;
-  return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'hwarin1824';
+  return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'GM';
 }
 
 function initTheme() {
