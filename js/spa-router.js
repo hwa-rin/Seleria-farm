@@ -32,6 +32,17 @@
       }
     });
 
+   const startBtn = document.getElementById('heroStartBtn');
+if (startBtn) {
+  startBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (typeof openServerInfoModal === 'function') {
+      openServerInfoModal();
+    }
+  }, true);
+}
+     
     const supportBtn = document.getElementById('supportBtn');
     if (supportBtn) {
       supportBtn.addEventListener('click', (e) => {
@@ -97,7 +108,7 @@
 
   function isMasterSafe(user) {
     if (!user) return false;
-    return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'gm';
+    return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'GM';
   }
 
   function makeEl(tag, styles, text) {
