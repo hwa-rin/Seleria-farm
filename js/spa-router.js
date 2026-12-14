@@ -92,12 +92,12 @@
   function isStaffSafe(user) {
     if (!user) return false;
     const role = (user.role || '').toUpperCase();
-    return role === 'MANAGER' || role === 'GM' || Boolean(user.isMasterGM);
+    return role === 'MANAGER' || role === 'gm' || Boolean(user.isMasterGM);
   }
 
   function isMasterSafe(user) {
     if (!user) return false;
-    return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'GM';
+    return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'gm';
   }
 
   function makeEl(tag, styles, text) {
@@ -152,7 +152,7 @@
   async function renderSpaStaffGuide() {
     const user = getUserSafe();
     const role = (user?.role || '').toUpperCase();
-    const allowed = Boolean(user && (role === 'GUIDE' || role === 'MANAGER' || role === 'GM' || isMasterSafe(user)));
+    const allowed = Boolean(user && (role === 'GUIDE' || role === 'MANAGER' || role === 'gm' || isMasterSafe(user)));
     const canWrite = isStaffSafe(user);
 
     const subEl = document.getElementById('spaGuideSubtitle');
@@ -368,7 +368,7 @@
   async function renderSpaAdmin() {
     const user = getUserSafe();
     const master = isMasterSafe(user);
-    const isGM = Boolean(user && ((user.role || '').toUpperCase() === 'GM' || master));
+    const isGM = Boolean(user && ((user.role || '').toUpperCase() === 'gm' || master));
     const subEl = document.getElementById('spaAdminSubtitle');
     const blockEl = document.getElementById('spaAdminBlocked');
     const contentEl = document.getElementById('spaAdminContent');
@@ -1191,7 +1191,7 @@
 
       if (boardType === 'notice' && user) {
         const roleUpper = (user.role || '').toUpperCase();
-        const isGMUser = roleUpper === 'GM' || isMasterSafe(user);
+        const isGMUser = roleUpper === 'gm' || isMasterSafe(user);
 
         const readBox = makeEl('div', 'padding:14px 16px;margin-bottom:1.8rem;border-radius:12px;background:var(--surface-elevated);border:1px solid var(--card-border);display:flex;flex-direction:column;gap:10px;');
         const readTop = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;');
