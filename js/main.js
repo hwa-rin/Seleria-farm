@@ -237,14 +237,26 @@ function setMobileNavOpen(open) {
   elements.menuToggle?.setAttribute('aria-expanded', String(Boolean(open)));
 }
 
-function initHeroStartModalAndButton() {
+아래처럼 교체해 주세요.   JavaScriptfunction initHeroStartModalAndButton() {
   const heroTitleEl = document.getElementById('homeHeroTitle');
-  if (heroTitleEl && (!cachedSiteContent.heroTitle || cachedSiteContent.heroTitle === '셀레리아')) {
+  if (heroTitleEl) {
     cachedSiteContent.heroTitle = 'SELERIA';
     heroTitleEl.textContent = 'SELERIA';
   }
+
+  const startBtn = document.getElementById('heroStartBtn');
+  if (startBtn) {
+    startBtn.textContent = 'START';
+    startBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof openServerInfoModal === 'function') {
+        openServerInfoModal();
+      }
+    }, true);
+  }
 }
-  
+
 /* =========================
   02. 비밀번호 찾기 UI (가입 이메일 자동 인증번호 발송)
 ========================= */
@@ -606,7 +618,7 @@ async function loadSiteContent() {
   renderSiteContentDisplay();
 }
 
-function renderSiteContentDisplay() {
+ion renderSiteContentDisplay() {
   const hE = document.getElementById('homeHeroEyebrow');
   const hT = document.getElementById('homeHeroTitle');
   const hS = document.getElementById('homeHeroSubtitle');
@@ -616,8 +628,12 @@ function renderSiteContentDisplay() {
   const iB = document.getElementById('homeServerIntroBody');
   const editBtn = document.getElementById('editSiteContentBtn');
 
+  const displayHeroTitle = (!cachedSiteContent.heroTitle || cachedSiteContent.heroTitle === '셀레리아')
+    ? 'SELERIA'
+    : cachedSiteContent.heroTitle;
+
   if (hE) hE.textContent = cachedSiteContent.heroEyebrow;
-  if (hT) hT.textContent = cachedSiteContent.heroTitle || 'SELERIA';
+  if (hT) hT.textContent = displayHeroTitle;
   if (hS) hS.textContent = cachedSiteContent.heroSubtitle;
   if (hD) hD.innerHTML = escapeHtml(cachedSiteContent.heroDescription).replace(/\n/g, '<br />');
   if (iT) iT.textContent = cachedSiteContent.serverIntroTitle;
