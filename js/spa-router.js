@@ -124,6 +124,17 @@ if (startBtn) {
     return (div.textContent || div.innerText || '').trim();
   }
 
+   const escapeHtml = typeof window.escapeHtml === 'function'
+    ? window.escapeHtml
+    : function (str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      };
+   
   /* =========================
      01. HOME NOTICE PREVIEW
   ========================= */
