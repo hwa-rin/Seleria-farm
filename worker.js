@@ -1673,8 +1673,9 @@ async function sendPasswordResetCode(request, env) {
       message: "회원가입 시 등록된 메일 주소로 인증번호를 발송했습니다."
     });
   } catch (error) {
-    console.error("비밀번호 찾기 인증번호 발송 오류:", error);
-    return errorResponse(`인증번호 발송 실패: ${error.message}`, 500);
+    const detail = error?.stack || error?.message || String(error);
+    console.error("비밀번호 찾기 인증번호 발송 오류:", detail);
+    return errorResponse(`인증번호 발송 실패: ${error?.message || "알 수 없는 오류"}`, 500);
   }
 }
 
