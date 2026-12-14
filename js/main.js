@@ -237,7 +237,7 @@ function setMobileNavOpen(open) {
   elements.menuToggle?.setAttribute('aria-expanded', String(Boolean(open)));
 }
 
-initHeroStartModalAndButton() {
+function initHeroStartModalAndButton() {
   const heroTitleEl = document.getElementById('homeHeroTitle');
   if (heroTitleEl) {
     cachedSiteContent.heroTitle = 'SELERIA';
