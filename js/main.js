@@ -540,25 +540,6 @@ function openServerInfoModal() {
 
 window.openServerInfoModal = openServerInfoModal;
 
-function initHeroStartModalAndButton() {
-  const heroTitleEl = document.getElementById('homeHeroTitle');
-  if (heroTitleEl && (!cachedSiteContent.heroTitle || cachedSiteContent.heroTitle === '셀레리아')) {
-    cachedSiteContent.heroTitle = 'SELERIA';
-    heroTitleEl.textContent = 'SELERIA';
-  }
-
-  const startBtn = document.getElementById('heroStartBtn');
-  if (startBtn) {
-    startBtn.textContent = 'START';
-    startBtn.removeAttribute('href');
-    startBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openServerInfoModal();
-    }, true);
-  }
-}
-
 function bindSiteContentEditor() {
   document.getElementById('editSiteContentBtn')?.addEventListener('click', () => {
     if (!isMasterUser()) return;
@@ -615,6 +596,7 @@ async function loadSiteContent() {
       };
     }
   } catch {}
+}
 
 function renderSiteContentDisplay() {
   const hE = document.getElementById('homeHeroEyebrow');
