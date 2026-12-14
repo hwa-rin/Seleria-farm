@@ -459,6 +459,108 @@ async function handleResetPasswordSubmit(e) {
 /* =========================
   03. 홈 히어로 & 서버 소개 직접 수정 연동
 ========================= */
+function ensureServerInfoModal() {
+  if (document.getElementById('serverInfoModalOverlay')) return;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'serverInfoModalOverlay';
+  overlay.className = 'modal-overlay';
+  overlay.style.cssText =
+    'position:fixed;inset:0;background:rgba(0,0,0,0.65);display:none;align-items:center;justify-content:center;z-index:9999;padding:18px;';
+
+  overlay.innerHTML = `
+    <div class="modal-card" style="width:100%;max-width:420px;background:var(--card-bg, #1f1b18);color:var(--text-main, #fff);border:1px solid var(--card-border, rgba(255,255,255,0.15));border-radius:16px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,0.5);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+        <div>
+          <div style="font-size:0.75rem;color:var(--accent, #d97736);font-weight:700;">SERVER ACCESS</div>
+          <h3 style="margin:2px 0 0;font-size:1.2rem;">SELERIA 서버 접속 정보</h3>
+        </div>
+        <button type="button" id="closeServerInfoModalBtn" aria-label="닫기" style="background:transparent;border:0;color:inherit;font-size:1.5rem;line-height:1;cursor:pointer;">×</button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div style="padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div>
+            <div style="font-size:0.75rem;color:var(--text-muted, #b8aea6);">서버 주소</div>
+            <div id="serverModalAddressValue" style="font-size:1rem;font-weight:700;margin-top:2px;word-break:break-all;">-</div>
+          </div>
+          <button type="button" id="copyServerAddressBtn" style="padding:6px 10px;border-radius:8px;border:1px solid var(--card-border, rgba(255,255,255,0.2));background:transparent;color:inherit;font-size:0.78rem;cursor:pointer;white-space:nowrap;">복사</button>
+        </div>
+
+        <div style="padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div>
+            <div style="font-size:0.75rem;color:var(--text-muted, #b8aea6);">서버 포트</div>
+            <div id="serverModalPortValue" style="font-size:1rem;font-weight:700;margin-top:2px;">-</div>
+          </div>
+          <button type="button" id="copyServerPortBtn" style="padding:6px 10px;border-radius:8px;border:1px solid var(--card-border, rgba(255,255,255,0.2));background:transparent;color:inherit;font-size:0.78rem;cursor:pointer;white-space:nowrap;">복사</button>
+        </div>
+      </div>
+
+      <button type="button" id="confirmCloseServerInfoBtn" class="submit-button" style="width:100%;margin-top:16px;">닫기</button>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+
+  const closeModal = () => {
+    overlay.style.display = 'none';
+  };
+
+  document.getElementById('closeServerInfoModalBtn')?.addEventListener('click', closeModal);
+  document.getElementById('confirmCloseServerInfoBtn')?.addEventListener('click', closeModal);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeModal();
+  });
+
+  document.getElementById('copyServerAddressBtn')?.addEventListener('click', async () => {
+    const addr = cachedSiteContent.serverAddress || '';
+    if (!addr) return;
+    await navigator.clipboard?.writeText(addr).catch(() => {});
+    alert('서버 주소가 복사되었습니다.');
+  });
+
+  document.getElementById('copyServerPortBtn')?.addEventListener('click', async () => {
+    const port = cachedSiteContent.serverPort || '';
+    if (!port) return;
+    await navigator.clipboard?.writeText(port).catch(() => {});
+    alert('서버 포트가 복사되었습니다.');
+  });
+}
+
+function openServerInfoModal() {
+  ensureServerInfoModal();
+  const addrEl = document.getElementById('serverModalAddressValue');
+  const portEl = document.getElementById('serverModalPortValue');
+  if (addrEl) addrEl.textContent = cachedSiteContent.serverAddress || '-';
+  if (portEl) portEl.textContent = cachedSiteContent.serverPort || '-';
+
+  const overlay = document.getElementById('serverInfoModalOverlay');
+  if (overlay) overlay.style.display = 'flex';
+}
+
+function initHeroStartModalAndButton() {
+  ensureServerInfoModal();
+  const heroTitleEl = document.getElementById('homeHeroTitle');
+  if (heroTitleEl && (!cachedSiteContent.heroTitle || cachedSiteContent.heroTitle === '셀레리아')) {
+    cachedSiteContent.heroTitle = 'SELERIA';
+    heroTitleEl.textContent = 'SELERIA';
+  }
+
+  const startBtn = document.getElementById('heroStartBtn');
+  if (startBtn) {
+    startBtn.textContent = 'START';
+    startBtn.removeAttribute('href');
+    startBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openServerInfoModal();
+    }, true);
+  }
+}
+
+/* =========================
+  03. 홈 히어로 & 서버 소개 직접 수정 연동
+========================= */
 function bindSiteContentEditor() {
   document.getElementById('editSiteContentBtn')?.addEventListener('click', () => {
     if (!isMasterUser()) return;
@@ -474,14 +576,18 @@ function bindSiteContentEditor() {
       const iT = document.getElementById('editServerIntroTitleInput');
       const iL = document.getElementById('editServerIntroLeadInput');
       const iB = document.getElementById('editServerIntroBodyInput');
+      const sA = document.getElementById('editServerAddressInput');
+      const sP = document.getElementById('editServerPortInput');
 
       if (hE) hE.value = cachedSiteContent.heroEyebrow;
-      if (hT) hT.value = cachedSiteContent.heroTitle;
+      if (hT) hT.value = cachedSiteContent.heroTitle || 'SELERIA';
       if (hS) hS.value = cachedSiteContent.heroSubtitle;
       if (hD) hD.value = cachedSiteContent.heroDescription;
       if (iT) iT.value = cachedSiteContent.serverIntroTitle;
       if (iL) iL.value = cachedSiteContent.serverIntroLead;
       if (iB) iB.value = cachedSiteContent.serverIntroBody;
+      if (sA) sA.value = cachedSiteContent.serverAddress || '';
+      if (sP) sP.value = cachedSiteContent.serverPort || '';
     }
   });
 
@@ -500,12 +606,14 @@ async function loadSiteContent() {
     if (res.content) {
       cachedSiteContent = {
         heroEyebrow: res.content.heroEyebrow || cachedSiteContent.heroEyebrow,
-        heroTitle: res.content.heroTitle || cachedSiteContent.heroTitle,
+        heroTitle: res.content.heroTitle || 'SELERIA',
         heroSubtitle: res.content.heroSubtitle || cachedSiteContent.heroSubtitle,
         heroDescription: res.content.heroDescription || cachedSiteContent.heroDescription,
         serverIntroTitle: res.content.serverIntroTitle || cachedSiteContent.serverIntroTitle,
         serverIntroLead: res.content.serverIntroLead || cachedSiteContent.serverIntroLead,
-        serverIntroBody: res.content.serverIntroBody || cachedSiteContent.serverIntroBody
+        serverIntroBody: res.content.serverIntroBody || cachedSiteContent.serverIntroBody,
+        serverAddress: res.content.serverAddress || cachedSiteContent.serverAddress,
+        serverPort: res.content.serverPort || cachedSiteContent.serverPort
       };
     }
   } catch {}
@@ -523,7 +631,7 @@ function renderSiteContentDisplay() {
   const editBtn = document.getElementById('editSiteContentBtn');
 
   if (hE) hE.textContent = cachedSiteContent.heroEyebrow;
-  if (hT) hT.textContent = cachedSiteContent.heroTitle;
+  if (hT) hT.textContent = cachedSiteContent.heroTitle || 'SELERIA';
   if (hS) hS.textContent = cachedSiteContent.heroSubtitle;
   if (hD) hD.innerHTML = escapeHtml(cachedSiteContent.heroDescription).replace(/\n/g, '<br />');
   if (iT) iT.textContent = cachedSiteContent.serverIntroTitle;
@@ -543,12 +651,14 @@ function renderSiteContentDisplay() {
 async function handleSaveSiteContent() {
   if (!isMasterUser()) return;
   const heroEyebrow = document.getElementById('editHeroEyebrowInput')?.value.trim() || '';
-  const heroTitle = document.getElementById('editHeroTitleInput')?.value.trim() || '';
+  const heroTitle = document.getElementById('editHeroTitleInput')?.value.trim() || 'SELERIA';
   const heroSubtitle = document.getElementById('editHeroSubtitleInput')?.value.trim() || '';
   const heroDescription = document.getElementById('editHeroDescriptionInput')?.value.trim() || '';
   const serverIntroTitle = document.getElementById('editServerIntroTitleInput')?.value.trim() || '';
   const serverIntroLead = document.getElementById('editServerIntroLeadInput')?.value.trim() || '';
   const serverIntroBody = document.getElementById('editServerIntroBodyInput')?.value.trim() || '';
+  const serverAddress = document.getElementById('editServerAddressInput')?.value.trim() || '';
+  const serverPort = document.getElementById('editServerPortInput')?.value.trim() || '';
 
   try {
     const res = await apiRequest('/site-content', {
@@ -560,7 +670,9 @@ async function handleSaveSiteContent() {
         heroDescription,
         serverIntroTitle,
         serverIntroLead,
-        serverIntroBody
+        serverIntroBody,
+        serverAddress,
+        serverPort
       })
     });
     if (res.content) {
@@ -571,7 +683,9 @@ async function handleSaveSiteContent() {
         heroDescription: res.content.heroDescription || heroDescription,
         serverIntroTitle: res.content.serverIntroTitle || serverIntroTitle,
         serverIntroLead: res.content.serverIntroLead || serverIntroLead,
-        serverIntroBody: res.content.serverIntroBody || serverIntroBody
+        serverIntroBody: res.content.serverIntroBody || serverIntroBody,
+        serverAddress: res.content.serverAddress || serverAddress,
+        serverPort: res.content.serverPort || serverPort
       };
     }
     isEditingSiteContent = false;
