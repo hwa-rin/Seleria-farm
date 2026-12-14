@@ -96,7 +96,7 @@ let cachedSiteContent = {
   heroSubtitle: 'FARM',
   serverAddress: 'play.seleria.kr',
   serverPort: '19132',
-  heroDescription: 'SELERIA FARM에\n오신 것을 환영합니다.',
+  heroDescription: '은빛 달빛 아래 피어나는 나만의 농장',
   serverIntroTitle: '서버 소개',
   serverIntroLead: '사계절이 흐르는 별빛 농장 컨셉의 생활·탐험 서버입니다.',
   serverIntroBody: '셀레리아 팜 서버에 오신 것을 환영합니다. 농사, 채광, 낚시, 사냥, 요리 등 다양한 콘텐츠를 자유롭게 즐겨보세요.'
