@@ -615,10 +615,8 @@ async function loadSiteContent() {
       };
     }
   } catch {}
-  renderSiteContentDisplay();
-}
 
-ion renderSiteContentDisplay() {
+function renderSiteContentDisplay() {
   const hE = document.getElementById('homeHeroEyebrow');
   const hT = document.getElementById('homeHeroTitle');
   const hS = document.getElementById('homeHeroSubtitle');
@@ -649,7 +647,6 @@ ion renderSiteContentDisplay() {
     if (panel) panel.hidden = true;
   }
 }
-
 async function handleSaveSiteContent() {
   if (!isMasterUser()) return;
   const heroEyebrow = document.getElementById('editHeroEyebrowInput')?.value.trim() || '';
