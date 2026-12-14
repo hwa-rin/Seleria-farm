@@ -24,7 +24,7 @@ const INQUIRY_STATUS_LABELS = {
 const CONTENT_DETAILS = {
   farming: {
     code: '01 · FARMING',
-    title: '계절 농사',
+    title: '농사 - FARMING',
     subtitle: '사계절 작물 재배와 농장 성장 콘텐츠',
     summary: '봄·여름·가을·겨울 계절 흐름에 맞춰 특산 작물을 파종하고 수확하여 농장을 확장하는 핵심 생활 콘텐츠입니다.',
     points: [
@@ -35,7 +35,7 @@ const CONTENT_DETAILS = {
   },
   mining: {
     code: '02 · MINING',
-    title: '광물 채광',
+    title: '채광 - MINING',
     subtitle: '광맥 탐사와 희귀 광물·보석 채취',
     summary: '신비로운 광산 구역에서 각종 광석과 보석을 채굴하여 장비 제작·강화 및 공방 재료로 활용하는 콘텐츠입니다.',
     points: [
@@ -46,7 +46,7 @@ const CONTENT_DETAILS = {
   },
   fishing: {
     code: '03 · FISHING',
-    title: '별빛 낚시',
+    title: '낚시 - FISHING',
     subtitle: '시간대·날씨별 고유 어종 수집과 도감',
     summary: '낮과 밤, 날씨 변화에 따라 달라지는 낚시터에서 고유 어종을 낚아 도감을 채우고 보상을 얻는 콘텐츠입니다.',
     points: [
@@ -57,7 +57,7 @@ const CONTENT_DETAILS = {
   },
   hunting: {
     code: '04 · HUNTING',
-    title: '필드 사냥',
+    title: '사냥 - HUNTING',
     subtitle: '필드 몬스터 토벌과 전리품 제작',
     summary: '위험 지역과 필드를 탐험하며 몬스터를 공략하고 전리품을 모아 모험 장비를 갖추는 전투·탐험 콘텐츠입니다.',
     points: [
@@ -68,7 +68,7 @@ const CONTENT_DETAILS = {
   },
   cooking: {
     code: '05 · COOKING',
-    title: '미식 요리',
+    title: '요리 - COOKING',
     subtitle: '농작물·어획물 조합과 플레이 버프',
     summary: '농사, 낚시, 사냥 등으로 얻은 재료를 조합해 다양한 요리를 만들고 모험에 도움이 되는 효과를 얻는 콘텐츠입니다.',
     points: [
@@ -90,14 +90,16 @@ let resetEmailVerified = false;
 let resetVerifiedEmail = '';
 
 // 홈 히어로 & 서버 소개 상태
-let cachedSiteContent = {
-  heroEyebrow: 'MINECRAFT BEDROCK · LIFE & ADVENTURE SERVER',
+cachedSiteContent = {
+  ...cachedSiteContent,
   heroTitle: 'SELERIA',
+  serverAddress: 'play.seleria.kr', // 기본 서버 주소 (원하는 값으로 수정)
+  serverPort: '19132',             // 기본 서버 포트 (마인크래프트 베드락 기본 포트 예시)
   heroSubtitle: 'FARM',
   heroDescription: '사계절이 흐르는 별빛 농장에서\n나만의 이야기와 모험을 시작하세요.',
   serverIntroTitle: '서버 소개',
   serverIntroLead: '사계절이 흐르는 별빛 농장 컨셉의 생활·탐험 서버입니다.',
-  serverIntroBody: '셀레리아 팜 서버에 오신 것을 환영합니다. 계절 농사, 광물 채광, 별빛 낚시, 필드 사냥, 미식 요리 등 다양한 콘텐츠를 자유롭게 즐겨보세요.'
+  serverIntroBody: '셀레리아 팜 서버에 오신 것을 환영합니다. 농사, 채광, 낚시, 사냥, 요리 등 다양한 콘텐츠를 자유롭게 즐겨보세요.'
 };
 let isEditingSiteContent = false;
 
@@ -179,6 +181,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   ensurePasswordResetUI();
   bindSiteContentEditor();
   ensureNotificationClearAllUI();
+  initHeroStartModalAndButton();
   bindEvents();
   await restoreSession();
   await loadSiteContent();
@@ -186,7 +189,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 function isMasterUser(user = window.currentUser) {
   if (!user) return false;
-  return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'GM';
+  return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'gm';
 }
 
 function initTheme() {
@@ -234,6 +237,13 @@ function setMobileNavOpen(open) {
   elements.menuToggle?.setAttribute('aria-expanded', String(Boolean(open)));
 }
 
+function initHeroStartModalAndButton() {
+  const heroTitleEl = document.getElementById('homeHeroTitle');
+  if (heroTitleEl && (!cachedSiteContent.heroTitle || cachedSiteContent.heroTitle === '셀레리아')) {
+    cachedSiteContent.heroTitle = 'SELERIA';
+    heroTitleEl.textContent = 'SELERIA';
+  }
+  
 /* =========================
   02. 비밀번호 찾기 UI (가입 이메일 자동 인증번호 발송)
 ========================= */
@@ -1267,7 +1277,7 @@ window.updateAuthUI = function updateAuthUI() {
 
   const displayNick = user.nickname || user.username;
   const role = String(user.role || 'USER').toUpperCase();
-  const isGMOrMaster = role === 'GM' || isMasterUser(user);
+  const isGMOrMaster = role === 'gm' || isMasterUser(user);
 
   if (navGuideMenu) {
     navGuideMenu.hidden = !(role === 'GUIDE' || role === 'MANAGER' || isGMOrMaster);
@@ -1387,7 +1397,7 @@ function renderMemberList(users) {
               <option value="USER" ${currentRole === 'USER' ? 'selected' : ''}>USER</option>
               <option value="GUIDE" ${currentRole === 'GUIDE' ? 'selected' : ''}>GUIDE</option>
               <option value="MANAGER" ${currentRole === 'MANAGER' ? 'selected' : ''}>MANAGER</option>
-              <option value="GM" ${currentRole === 'GM' ? 'selected' : ''}>GM</option>
+              <option value="GM" ${currentRole === 'gm' ? 'selected' : ''}>GM</option>
             </select>
             <button type="button" class="save-role-btn" ${user.isMasterGM ? 'disabled' : ''}>저장</button>
             ${deleteBtnHtml}
@@ -1570,7 +1580,7 @@ async function refreshFloatingChatPopup(initialRender = false) {
     const msgs = Array.isArray(mRes.messages) ? mRes.messages : [];
     const role = String(window.currentUser?.role || '').toUpperCase();
     const isMaster = isMasterUser();
-    const isGM = role === 'GM' || isMaster;
+    const isGM = role === 'gm' || isMaster;
     const isStaff = role === 'MANAGER' || isGM;
 
     if (initialRender) {
