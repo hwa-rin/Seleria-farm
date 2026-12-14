@@ -93,8 +93,8 @@ let resetVerifiedEmail = '';
 let cachedSiteContent = {
   heroEyebrow: 'MINECRAFT BEDROCK · LIFE & ADVENTURE SERVER',
   heroTitle: 'SELERIA',
-  serverAddress: 'play.seleria.kr', // 기본 서버 주소
-  serverPort: '19132',             // 기본 서버 포트
+  serverAddress: 'play.seleria.kr',
+  serverPort: '19132',
   heroSubtitle: 'FARM',
   heroDescription: '사계절이 흐르는 별빛 농장에서\n나만의 이야기와 모험을 시작하세요.',
   serverIntroTitle: '서버 소개',
@@ -185,6 +185,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   bindEvents();
   await restoreSession();
   await loadSiteContent();
+  renderSiteContentDisplay();
 });
 
 function isMasterUser(user = window.currentUser) {
@@ -235,26 +236,6 @@ function setMobileNavOpen(open) {
   if (!elements.mainNav) return;
   elements.mainNav.classList.toggle('active', Boolean(open));
   elements.menuToggle?.setAttribute('aria-expanded', String(Boolean(open)));
-}
-
-function initHeroStartModalAndButton() {
-  const heroTitleEl = document.getElementById('homeHeroTitle');
-  if (heroTitleEl) {
-    cachedSiteContent.heroTitle = 'SELERIA';
-    heroTitleEl.textContent = 'SELERIA';
-  }
-
-  const startBtn = document.getElementById('heroStartBtn');
-  if (startBtn) {
-    startBtn.textContent = 'START';
-    startBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof openServerInfoModal === 'function') {
-        openServerInfoModal();
-      }
-    }, true);
-  }
 }
 
 /* =========================
@@ -540,6 +521,25 @@ function openServerInfoModal() {
 
 window.openServerInfoModal = openServerInfoModal;
 
+function initHeroStartModalAndButton() {
+  const heroTitleEl = document.getElementById('homeHeroTitle');
+  if (heroTitleEl && (!cachedSiteContent.heroTitle || cachedSiteContent.heroTitle === '셀레리아')) {
+    cachedSiteContent.heroTitle = 'SELERIA';
+    heroTitleEl.textContent = 'SELERIA';
+  }
+
+  const startBtn = document.getElementById('heroStartBtn');
+  if (startBtn) {
+    startBtn.textContent = 'START';
+    startBtn.removeAttribute('href');
+    startBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openServerInfoModal();
+    }, true);
+  }
+}
+
 function bindSiteContentEditor() {
   document.getElementById('editSiteContentBtn')?.addEventListener('click', () => {
     if (!isMasterUser()) return;
@@ -629,6 +629,7 @@ function renderSiteContentDisplay() {
     if (panel) panel.hidden = true;
   }
 }
+
 async function handleSaveSiteContent() {
   if (!isMasterUser()) return;
   const heroEyebrow = document.getElementById('editHeroEyebrowInput')?.value.trim() || '';
@@ -678,7 +679,7 @@ async function handleSaveSiteContent() {
     alert(err.message);
   }
 }
-  
+
 /* =========================
   04. 알림 전체 삭제 버튼 추가
 ========================= */
@@ -1372,7 +1373,7 @@ window.updateAuthUI = function updateAuthUI() {
 
   const displayNick = user.nickname || user.username;
   const role = String(user.role || 'USER').toUpperCase();
-  const isGMOrMaster = role === 'gm' || isMasterUser(user);
+  const isGMOrMaster = role === 'GM' || isMasterUser(user);
 
   if (navGuideMenu) {
     navGuideMenu.hidden = !(role === 'GUIDE' || role === 'MANAGER' || isGMOrMaster);
@@ -1492,7 +1493,7 @@ function renderMemberList(users) {
               <option value="USER" ${currentRole === 'USER' ? 'selected' : ''}>USER</option>
               <option value="GUIDE" ${currentRole === 'GUIDE' ? 'selected' : ''}>GUIDE</option>
               <option value="MANAGER" ${currentRole === 'MANAGER' ? 'selected' : ''}>MANAGER</option>
-              <option value="GM" ${currentRole === 'gm' ? 'selected' : ''}>GM</option>
+              <option value="GM" ${currentRole === 'GM' ? 'selected' : ''}>GM</option>
             </select>
             <button type="button" class="save-role-btn" ${user.isMasterGM ? 'disabled' : ''}>저장</button>
             ${deleteBtnHtml}
@@ -1675,7 +1676,7 @@ async function refreshFloatingChatPopup(initialRender = false) {
     const msgs = Array.isArray(mRes.messages) ? mRes.messages : [];
     const role = String(window.currentUser?.role || '').toUpperCase();
     const isMaster = isMasterUser();
-    const isGM = role === 'gm' || isMaster;
+    const isGM = role === 'GM' || isMaster;
     const isStaff = role === 'MANAGER' || isGM;
 
     if (initialRender) {
