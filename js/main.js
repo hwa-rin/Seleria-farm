@@ -237,7 +237,7 @@ function setMobileNavOpen(open) {
   elements.menuToggle?.setAttribute('aria-expanded', String(Boolean(open)));
 }
 
-아래처럼 교체해 주세요.   JavaScriptfunction initHeroStartModalAndButton() {
+initHeroStartModalAndButton() {
   const heroTitleEl = document.getElementById('homeHeroTitle');
   if (heroTitleEl) {
     cachedSiteContent.heroTitle = 'SELERIA';
