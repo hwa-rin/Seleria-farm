@@ -243,6 +243,7 @@ function initHeroStartModalAndButton() {
     cachedSiteContent.heroTitle = 'SELERIA';
     heroTitleEl.textContent = 'SELERIA';
   }
+}
   
 /* =========================
   02. 비밀번호 찾기 UI (가입 이메일 자동 인증번호 발송)
