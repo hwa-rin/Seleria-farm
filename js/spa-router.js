@@ -97,7 +97,7 @@
 
   function isMasterSafe(user) {
     if (!user) return false;
-    return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'hwarin1824';
+    return Boolean(user.isMasterGM) || String(user.username || '').toLowerCase() === 'GM';
   }
 
   function makeEl(tag, styles, text) {
@@ -361,7 +361,7 @@
   }
 
   /* =========================
-     03. ADMIN DASHBOARD (응대 실적 · 비공개 기록지 · HWARIN1824 전용 모드)
+     03. ADMIN DASHBOARD (응대 실적 · 비공개 기록지 · GM 전용 모드)
   ========================= */
   let masterOnlyToggleMode = false;
 
@@ -390,11 +390,11 @@
       const toggleBar = makeEl('div', 'display:flex;justify-content:space-between;align-items:center;padding:12px 16px;margin-bottom:1.5rem;border-radius:12px;background:var(--surface-elevated);border:1px solid var(--accent);flex-wrap:wrap;gap:10px;');
       const labelWrap = makeEl('div', 'display:flex;flex-direction:column;');
       labelWrap.append(
-        makeEl('strong', 'font-size:0.86rem;color:var(--accent);', masterOnlyToggleMode ? '최초 관리자(HWARIN1824) 전용 열람 모드 ON' : '일반 GM 공용 보기 모드'),
+        makeEl('strong', 'font-size:0.86rem;color:var(--accent);', masterOnlyToggleMode ? '최초 관리자(GM) 전용 열람 모드 ON' : '일반 GM 공용 보기 모드'),
         makeEl('small', 'font-size:0.74rem;color:var(--text-muted);', masterOnlyToggleMode ? '감사 로그 · 1년 누적 실적표 · 퇴사/변경자 내역 · 영구삭제 권한이 활성화되었습니다.' : '전용 토글을 켜면 감사 로그, 1년 누적 실적표, 전직 운영진 기록이 표시됩니다.')
       );
 
-      const toggleBtn = makeEl('button', 'padding:7px 16px;border-radius:999px;font-size:0.78rem;font-weight:700;', masterOnlyToggleMode ? '전용 모드 끄기' : 'HWARIN1824 전용 모드 켜기');
+      const toggleBtn = makeEl('button', 'padding:7px 16px;border-radius:999px;font-size:0.78rem;font-weight:700;', masterOnlyToggleMode ? '전용 모드 끄기' : 'GM 전용 모드 켜기');
       toggleBtn.type = 'button';
       toggleBtn.className = masterOnlyToggleMode ? 'notice-cat-btn' : 'submit-button';
       toggleBtn.style.marginTop = '0';
