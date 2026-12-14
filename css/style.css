@@ -522,3 +522,31 @@ body[data-theme="light"] .chat-popup-send-btn { background: #C8602E; }
   .content-grid { grid-template-columns: 1fr; }
   .content-section { padding: 3.2rem 1rem; }
 }
+#heroStartBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 18px;
+  padding: 13px 34px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: linear-gradient(180deg, #df8854 0%, #cf723c 100%);
+  color: #ffffff;
+  font-size: 0.92rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgba(207, 114, 60, 0.28), 0 0 0 4px rgba(255, 255, 255, 0.55);
+  transition: transform 0.15s ease, filter 0.15s ease, box-shadow 0.15s ease;
+}
+
+#heroStartBtn:hover {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+}
+
+#heroStartBtn:active {
+  transform: translateY(0);
+  filter: brightness(0.97);
+}
